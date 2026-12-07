@@ -1,5 +1,5 @@
-// Participant answers: raw microphone audio (MediaRecorder) + live draft transcript (Web Speech API).
-// The audio is the record of what was said; the transcript is only a first draft.
+// Participant answers: raw microphone audio only (MediaRecorder). Nothing is recognized in the browser:
+// recordings are transcribed after data collection by the researcher (see supabase/03_*.sql).
 
 // Ask for the microphone once, before the experiment; the stream stays open through the dialogue
 // so there is no prompt or start-up delay at each answer.
@@ -25,8 +25,6 @@ export async function requestMicrophone() {
   }
 }
 
-export const transcriptionAvailable = () => !!(window.SpeechRecognition || window.webkitSpeechRecognition);
-
 // Live input level 0..1 for the microphone check
 export function levelMeter(stream, onLevel) {
   const ctx = new AudioContext();
@@ -50,87 +48,19 @@ export function levelMeter(stream, onLevel) {
 const MIME_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
 const pickMime = () => MIME_TYPES.find(t => MediaRecorder.isTypeSupported(t)) || '';
 
-// Web Speech recognition for one answer. Chrome ends a continuous session on its own after silence or
-// ~1 min, so it is restarted until stop() is called. All results are kept with their time (ms after the
-// recording started).
-function startTranscriber(t0, onUpdate) {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const out = { available: !!SR, lang: 'en-US', segments: [], interim: '', errors: [], sessions: 0, finished: false };
-  if (!SR) { out.finished = true; return { out, stop: async () => out }; }
-
-  let active = true;
-  let rec = null;
-  let resolveEnd = null;
-  const now = () => Math.round(performance.now() - t0);
-
-  function begin() {
-    rec = new SR();
-    rec.lang = out.lang;
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.maxAlternatives = 1;
-    rec.onresult = (e) => {
-      let interim = '';
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const r = e.results[i];
-        if (r.isFinal) out.segments.push({ text: r[0].transcript.trim(), confidence: r[0].confidence, atMs: now() });
-        else interim += r[0].transcript;
-      }
-      out.interim = interim;
-      onUpdate?.(out);
-    };
-    rec.onerror = (e) => {
-      out.errors.push({ error: e.error, atMs: now() });
-      if (e.error === 'not-allowed' || e.error === 'service-not-allowed' || e.error === 'language-not-supported') active = false;
-    };
-    rec.onend = () => {
-      if (active && out.sessions < 100) {
-        setTimeout(() => { if (active) begin(); else finish(); }, 100);
-      } else {
-        finish();
-      }
-    };
-    out.sessions += 1;
-    try { rec.start(); } catch (e) { out.errors.push({ error: `start: ${e.message}`, atMs: now() }); finish(); }
-  }
-  function finish() {
-    if (out.finished) return;
-    out.finished = true;
-    if (out.interim) out.unfinalizedInterim = out.interim; // words recognized but never finalized
-    resolveEnd?.(out);
-  }
-  begin();
-
-  return {
-    out,
-    // Let the recognizer finalize what it has heard (abort = drop it, for a discarded attempt); give up after 4 s
-    stop: (abort = false) => new Promise(resolve => {
-      resolveEnd = resolve;
-      active = false;
-      if (out.finished) return resolve(out);
-      try { abort ? rec.abort() : rec.stop(); } catch { finish(); }
-      setTimeout(() => { if (!out.finished) { out.errors.push({ error: 'stop-timeout', atMs: now() }); finish(); } }, 4000);
-    })
-  };
-}
-
-// One answer = one audio file + one transcript. start() begins both; stop() resolves with the audio
-// blob and metadata as soon as the recorder has flushed, and with the transcript once recognition
-// has finalized (transcriptDone). stop({ discard: true }) is for a re-recorded attempt: recognition is
-// aborted rather than finalized.
-export function startAnswer(stream, { stepId, onTranscript } = {}) {
+// One answer = one audio file. stop() resolves (audioDone) with the blob and its metadata as soon as the
+// recorder has flushed. A re-recorded attempt is stopped the same way and its blob is simply dropped.
+export function startAnswer(stream, { stepId } = {}) {
   const mimeType = pickMime();
   const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
   const chunks = [];
   recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
   const startedAt = performance.now();
   recorder.start(1000); // 1 s chunks, so a crash mid-answer loses at most the last second
-  const transcriber = startTranscriber(startedAt, onTranscript);
 
   return {
     startedAt,
-    get transcript() { return transcriber.out; },
-    stop({ discard = false } = {}) {
+    stop() {
       const stoppedAt = performance.now();
       const audioDone = new Promise(resolve => {
         recorder.onstop = () => {
@@ -146,11 +76,7 @@ export function startAnswer(stream, { stepId, onTranscript } = {}) {
         };
         recorder.stop();
       });
-      const transcriptDone = transcriber.stop(discard).then(t => ({
-        ...t,
-        text: t.segments.map(s => s.text).filter(Boolean).join(' ')
-      }));
-      return { audioDone, transcriptDone };
+      return { audioDone };
     }
   };
 }

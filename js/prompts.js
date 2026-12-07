@@ -6,7 +6,9 @@ import { DIALOGUE } from './script.js';
 const hex = (buf) => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 
 export async function loadPrompts(audioCtx, base = './audio/') {
-  const manifest = await (await fetch(base + 'manifest.json', { cache: 'no-store' })).json();
+  const manifestBytes = await (await fetch(base + 'manifest.json', { cache: 'no-store' })).arrayBuffer();
+  const manifestSha256 = hex(await crypto.subtle.digest('SHA-256', manifestBytes));
+  const manifest = JSON.parse(new TextDecoder().decode(manifestBytes));
   const prompts = {};
   for (const [id, text] of Object.entries(DIALOGUE)) {
     const line = manifest.lines[id];
@@ -24,6 +26,7 @@ export async function loadPrompts(audioCtx, base = './audio/') {
   return {
     prompts,
     info: {
+      manifestSha256,
       engine: manifest.engine, voice: manifest.voice, rate: manifest.rate, generatedAt: manifest.generatedAt,
       files: Object.fromEntries(Object.values(prompts).map(p => [p.id, { file: p.file, sha256: p.fileSha256, durationMs: p.durationMs }]))
     }

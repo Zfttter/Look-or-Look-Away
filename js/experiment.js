@@ -1,48 +1,69 @@
 import { createListener } from './listener.js';
 import { GROUPS, DIALOGUE, INSTRUCTIONS, UI_TEXT, FHS, MANIPULATION_CHECK, TOPIC_CHECK, DEMOGRAPHICS,
          distinctivenessItems, materialsHash } from './script.js';
-import { assignGroup, resetAssignment } from './assignment.js';
+import * as db from './db.js';
+import { TESTING_FEATURES, PROLIFIC_COMPLETION_URL } from './config.js';
 import { loadPrompts } from './prompts.js';
-import { requestMicrophone, transcriptionAvailable, levelMeter, startAnswer } from './recorder.js';
+import { requestMicrophone, levelMeter, startAnswer } from './recorder.js';
 
-// ---- URL options (testing) ----
-// ?group=direct|downcast|eyes-closed  force a group (does not consume a balanced-assignment slot)
-// ?debug                              researcher overlay; recordings, transcripts and session data at the end
+// ---- URL parameters ----
+// From Prolific: ?PROLIFIC_PID=…&STUDY_ID=…&SESSION_ID=…  (stored with the session)
+// A visit WITHOUT a PROLIFIC_PID is a TEST participant: saved to the database too, but balanced and
+// counted separately (is_test = true), so it never takes a real participant's slot.
+// Only when TESTING_FEATURES is true (js/config.js):
+//   ?group=direct|downcast|eyes-closed  offline preview of one group: nothing is saved to the database
+//   ?debug                              researcher overlay; recordings and session data at the end
+//   ?test                               treat a visit WITH a PROLIFIC_PID as a test participant
 const params = new URLSearchParams(location.search);
-const DEBUG = params.has('debug');
-const GROUP_OVERRIDE = params.get('group');
+const DEBUG = TESTING_FEATURES && params.has('debug');
+const GROUP_OVERRIDE = TESTING_FEATURES ? params.get('group') : null;
 if (GROUP_OVERRIDE !== null && !GROUPS.includes(GROUP_OVERRIDE)) {
   throw new Error(`?group must be one of ${GROUPS.join(', ')}`);
 }
+const OFFLINE = GROUP_OVERRIDE !== null;
+const urlParam = (k) => (params.get(k) || '').trim().slice(0, 64) || null;
+const PROLIFIC = { pid: urlParam('PROLIFIC_PID'), studyId: urlParam('STUDY_ID'), sessionId: urlParam('SESSION_ID') };
+const IS_TEST = !PROLIFIC.pid || (TESTING_FEATURES && params.has('test'));
 
 // Recording keeps running this long after Send is clicked, so a last word is not cut off (all steps)
 const RECORDING_TAIL_MS = 400;
 // Microphone check: Continue unlocks once the input level has reached this (0..1)
 const MIC_CHECK_LEVEL = 0.05;
 
-// ---- session data (in memory; database later) ----
+// ---- session data: kept in memory, and written to Supabase step by step (see save() / snapshot()) ----
 const session = {
-  sessionId: crypto.randomUUID(),
-  startedAt: new Date().toISOString(),
+  sessionId: OFFLINE ? crypto.randomUUID() : null, // database session_id, set when a slot is claimed
+  prolific: PROLIFIC,
+  isTest: IS_TEST,
+  offline: OFFLINE,
+  pageLoadedAt: new Date().toISOString(),
   materialsHash: null,
   audio: null,          // question audio: engine, voice, file hashes
   consent: null,
-  microphone: null,     // permission result, device settings, transcription availability
+  microphone: null,     // permission result, device settings
   assignment: null,
   group: null,
   timeline: [],         // { event, t: performance.now() ms, at: ISO time, ... }
   dialogue: [],         // one record per dialogue step
   gazeTransitions: [],
   recordings: {},       // stepId -> metadata of the submitted recording (audio itself: recordingBlobs)
-  transcripts: {},      // stepId -> raw automatic transcript of the submitted recording (never edited)
   questionnaire: {},
   demographics: null,
   completedAt: null
 };
 const recordingBlobs = {}; // stepId -> Blob (raw answer audio)
-window.session = session;
-window.recordings = recordingBlobs;
-window.resetAssignment = resetAssignment;
+if (TESTING_FEATURES) { // console access for testing only
+  window.session = session;
+  window.recordings = recordingBlobs;
+}
+
+// ---- database writes (no-ops in offline preview) ----
+// Answer columns are write-once in the database: each is sent exactly once, when its value is final.
+const save = (label, cols) => { if (!OFFLINE) db.saveColumns(label, cols); };
+const snapshot = () => { if (!OFFLINE && session.sessionId) db.saveSnapshot(() => session); };
+const iso = (t) => (t == null ? null : new Date(performance.timeOrigin + t).toISOString()); // performance.now() ms -> time
+const COL = { A1: 'a1', A2: 'a2', B: 'b', C: 'c', D: 'd' }; // dialogue step -> column prefix
+db.onSaveState(() => updateDebug());
 
 function mark(event, extra = {}) {
   const e = { event, t: Math.round(performance.now()), at: new Date().toISOString(), ...extra };
@@ -92,6 +113,11 @@ function updateDebug() {
     c?.gaze ? `C: speech end→shift ${c.gaze.startedAt - c.speech.endedAt} ms, ${c.gaze.durationMs} ms` : 'C: -'
   ];
   if (c?.gazeReturn) lines.push(`C: Send→return ${c.gazeReturn.startedAt - c.sentAt} ms; posture held ${c.postureHeldMs} ms`);
+  const s = db.dbState;
+  lines.push(OFFLINE ? 'database: offline preview (?group=), nothing saved'
+    : `database: ${IS_TEST ? 'TEST' : 'REAL'} session ${session.sessionId?.slice(0, 8) ?? '-'}  saved ${s.done}/${s.queued}` +
+      (s.retrying ? `  retrying "${s.retrying.label}" (${s.retrying.attempt})` : '') +
+      (s.failed.length ? `  FAILED: ${s.failed.map(f => f.label).join(', ')}` : ''));
   $('debug').textContent = lines.join('\n');
 }
 
@@ -108,8 +134,18 @@ const assetsReady = createListener($('avatar'), {
   session.audio = loaded.info;
 });
 
+// ---- message instead of the study (full / already completed / no connection) ----
+function showMessage(key) {
+  const m = UI_TEXT.unavailable[key];
+  $('message-heading').textContent = m.heading;
+  $('message-text').textContent = m.body;
+  showScreen('screen-message');
+  mark('blocked', { reason: key });
+}
+
 // ---- consent ----
-async function consentScreen() {
+// gate: resolves with null when the study can be taken, or with a showMessage() key when it cannot
+async function consentScreen(gate) {
   currentStep = 'consent';
   const C = UI_TEXT.consent;
   $('consent-heading').textContent = C.heading;
@@ -126,7 +162,8 @@ async function consentScreen() {
   };
   $('consent-agree').addEventListener('change', refresh);
   $('consent-crisis').addEventListener('change', refresh);
-  assetsReady.then(() => {
+  Promise.all([assetsReady, gate]).then(([, blocked]) => {
+    if (blocked) return showMessage(blocked); // the consent button never becomes active
     loaded = true;
     $('consent-status').textContent = '';
     refresh();
@@ -169,8 +206,7 @@ async function microphoneScreen() {
   session.microphone = {
     granted: true,
     label: mic.label,
-    settings: mic.settings,
-    transcription: transcriptionAvailable() ? 'Web Speech API (en-US)' : 'unavailable in this browser'
+    settings: mic.settings
   };
   mark('microphone_granted');
 
@@ -267,9 +303,6 @@ function subtitleFor(text, prompt) {
   };
 }
 
-// Recognizers of earlier answers still finalizing in the background (never run two at once)
-const pendingTranscripts = [];
-
 // "I'm listening…" with the breathing dot restarted from the beginning, or the brief "Starting over…" state
 function setListening(on) {
   const box = $('listening');
@@ -283,18 +316,17 @@ function setListening(on) {
   }
 }
 
-// Spoken answer with Send / Re-record. No timer, no limit, no live transcript on screen.
-// A re-recorded attempt is discarded (audio + transcript); only its timing is kept.
+// Spoken answer with Send / Re-record. No timer, no limit, no text on screen. Nothing is transcribed in the
+// browser. A re-recorded attempt is discarded (its audio is dropped); only its timing is kept.
 async function recordAnswer(step, rec) {
   const send = $('btn-send');
   const rerecord = $('btn-rerecord');
   rec.discardedAttempts = [];
 
   for (let attempt = 1; ; attempt++) {
-    await Promise.all(pendingTranscripts);
     const answer = startAnswer(mic.stream, { stepId: step.id });
     setListening(true);
-    if (attempt === 1) rec.recordingStartedAt = Math.round(answer.startedAt);
+    if (attempt === 1) rec.recordingStartedAt = Math.round(answer.startedAt); // first attempt
     activity = `listening (attempt ${attempt})`;
     send.disabled = true;
     rerecord.disabled = true;
@@ -313,8 +345,7 @@ async function recordAnswer(step, rec) {
     if (choice === 'rerecord') {
       // visible feedback: the old recording is gone, a new one is about to start
       setListening(false);
-      const { audioDone, transcriptDone } = answer.stop({ discard: true });
-      const [a] = await Promise.all([audioDone, transcriptDone, sleep(1100)]);
+      const [a] = await Promise.all([answer.stop().audioDone, sleep(1100)]);
       rec.discardedAttempts.push({ attempt, startedAt: a.meta.startedAt, stoppedAt: a.meta.stoppedAt, durationMs: a.meta.durationMs });
       mark('rerecord', { step: step.id, attempt });
       continue;
@@ -327,16 +358,13 @@ async function recordAnswer(step, rec) {
     await sleep(RECORDING_TAIL_MS);
     $('answer').hidden = true;
     activity = '-';
-    const { audioDone, transcriptDone } = answer.stop();
+    const { audioDone } = answer.stop();
     const a = await audioDone;
     recordingBlobs[step.id] = a.blob;
     session.recordings[step.id] = { ...a.meta, attempt };
-    rec.recording = { attempt, durationMs: a.meta.durationMs, sizeBytes: a.meta.sizeBytes };
+    rec.recording = { attempt, startedAt: a.meta.startedAt, durationMs: a.meta.durationMs, sizeBytes: a.meta.sizeBytes };
     mark('recording_stop', { step: step.id, attempt, durationMs: a.meta.durationMs });
-    pendingTranscripts.push(transcriptDone.then(t => {
-      session.transcripts[step.id] = { attempt, ...t };
-      mark('transcript_final', { step: step.id, words: t.text ? t.text.split(/\s+/).length : 0 });
-    }));
+    if (!OFFLINE) db.uploadRecording(step.id, a.blob); // starts now; the row gets its path once uploaded
     if (after) await after;
     return;
   }
@@ -390,6 +418,34 @@ async function dialogueStep(step) {
   }
   rec.advancedAt = mark('advanced', { step: step.id }).t;
   session.dialogue.push(rec);
+  saveDialogueStep(rec);
+  snapshot();
+}
+
+function saveDialogueStep(rec) {
+  const p = COL[rec.id];
+  if (p) {
+    save(`${rec.id} answer`, {
+      [`${p}_audio_path`]: db.recordingPath(rec.id),
+      [`${p}_recording_ms`]: rec.recording.durationMs,
+      [`${p}_rerecord_count`]: rec.attempts - 1,
+      [`${p}_attempt`]: rec.attempts,
+      [`${p}_speech_start_at`]: iso(rec.speech.startedAt),
+      [`${p}_speech_end_at`]: iso(rec.speech.endedAt),
+      [`${p}_answer_start_at`]: iso(rec.recording.startedAt), // the submitted attempt
+      [`${p}_sent_at`]: iso(rec.sentAt)
+    });
+  }
+  if (rec.id === 'C') {
+    save('C gaze', {
+      c_gaze_start_at: iso(rec.gaze.startedAt), c_gaze_end_at: iso(rec.gaze.endedAt),
+      c_gaze_return_start_at: iso(rec.gazeReturn.startedAt), c_gaze_return_end_at: iso(rec.gazeReturn.endedAt),
+      c_posture_held_ms: Math.round(rec.postureHeldMs), c_posture_exposure_ms: Math.round(rec.postureExposureMs)
+    });
+  }
+  if (rec.id === 'closing') {
+    save('closing', { closing_speech_start_at: iso(rec.speech.startedAt), closing_speech_end_at: iso(rec.speech.endedAt) });
+  }
 }
 
 const DIALOGUE_STEPS = [
@@ -479,6 +535,9 @@ async function runQuestionnaire() {
     mean: fhsItems.reduce((s, it) => s + it.recoded, 0) / fhsItems.length
   };
   mark('fhs_submitted');
+  // raw 1–5 answers; the database computes fhs_mean itself (items 3 and 6 reversed)
+  save('FHS', Object.fromEntries(FHS.items.map((it, i) => [`fhs_item_${i + 1}`, fhsPage.raw[it.id]])));
+  snapshot();
 
   // 2) Manipulation checks: perceived gaze (all) + distinctiveness (assigned group only)
   currentStep = 'manipulation check';
@@ -494,6 +553,8 @@ async function runQuestionnaire() {
     items: scored(mcItems, mcPage.raw, MANIPULATION_CHECK.scale.points)
   };
   mark('manipulation_check_submitted');
+  save('manipulation check', mcPage.raw); // item ids are the column names (mc_gaze1 …, mc_down1 / mc_closed1 …)
+  snapshot();
 
   // 3) Topic emotionality check
   currentStep = 'topic check';
@@ -507,6 +568,8 @@ async function runQuestionnaire() {
     items: scored(TOPIC_CHECK.items, topicPage.raw, TOPIC_CHECK.scale.points)
   };
   mark('topic_check_submitted');
+  save('topic check', topicPage.raw); // topic1 … topic3
+  snapshot();
 }
 
 // ---- demographics ----
@@ -540,16 +603,13 @@ async function demographicsPage() {
       <input id="demo-${it.id}" type="${it.type}" name="${it.id}" ${it.type === 'number' ? `min="${it.min}" max="${it.max}" step="1" inputmode="numeric"` : 'autocomplete="off"'}></div>`;
   }).join('');
 
+  // the self-description text (gender) is stored in its own field, e.g. gender_self_describe
+  const selfText = (it) => (it.selfDescribe && value(it) === it.selfDescribe
+    ? form.querySelector(`input[name="${it.id}_self"]`).value.trim() || null : null);
+  const complete = (it) => value(it) !== null && !(it.selfDescribe && value(it) === it.selfDescribe && !selfText(it));
   const value = (it) => {
     if (it.type === 'select') return form.querySelector(`select[name="${it.id}"]`).value || null;
-    if (it.type === 'choice') {
-      const v = form.querySelector(`input[name="${it.id}"]:checked`)?.value ?? null;
-      if (v && it.selfDescribe && v === it.selfDescribe) {
-        const s = form.querySelector(`input[name="${it.id}_self"]`).value.trim();
-        return s ? `${v}: ${s}` : null;
-      }
-      return v;
-    }
+    if (it.type === 'choice') return form.querySelector(`input[name="${it.id}"]:checked`)?.value ?? null;
     const v = form.querySelector(`input[name="${it.id}"]`).value.trim();
     if (it.type === 'number') {
       const n = Number(v);
@@ -562,7 +622,7 @@ async function demographicsPage() {
       const chosen = form.querySelector(`input[name="${it.id}"]:checked`)?.value;
       form.querySelector(`input[name="${it.id}_self"]`).hidden = chosen !== it.selfDescribe;
     }
-    btn.disabled = !D.items.every(it => value(it) !== null);
+    btn.disabled = !D.items.every(complete);
   };
   form.oninput = refresh;
   form.onchange = refresh;
@@ -572,14 +632,18 @@ async function demographicsPage() {
   updateDebug();
   const shownAt = now();
   await clicked(btn);
-  session.demographics = {
-    shownAt, submittedAt: now(),
-    ...Object.fromEntries(D.items.map(it => [it.id, value(it)]))
-  };
+  const answers = {};
+  for (const it of D.items) {
+    answers[it.id] = value(it);
+    if (it.selfDescribe) answers[`${it.id}_self_describe`] = selfText(it);
+  }
+  session.demographics = { shownAt, submittedAt: now(), ...answers };
   mark('demographics_submitted');
+  save('demographics', answers); // age, gender, gender_self_describe, nationality, education
+  snapshot();
 }
 
-// ---- end page (testing view: recordings + transcripts + session JSON) ----
+// ---- end page (testing view: recordings + session JSON) ----
 const EXT = { 'audio/webm': 'webm', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg' };
 
 function renderTestingOutput() {
@@ -588,15 +652,12 @@ function renderTestingOutput() {
   for (const [id, blob] of Object.entries(recordingBlobs)) {
     const url = URL.createObjectURL(blob);
     const ext = EXT[blob.type.split(';')[0]] || 'audio';
-    const t = session.transcripts[id];
     const r = session.recordings[id];
     const div = document.createElement('div');
     div.className = 'recording';
     div.innerHTML = `<h3>${esc(id)} <small>${(r.durationMs / 1000).toFixed(1)} s · ${Math.round(blob.size / 1024)} KB · attempt ${r.attempt}</small></h3>
       <audio controls src="${url}"></audio>
-      <a download="${esc(session.sessionId)}_${esc(id)}.${ext}" href="${url}">Download audio</a>
-      <p>${t?.text ? esc(t.text) : '<em>(no transcript)</em>'}</p>
-      ${t?.errors?.length ? `<p class="error">recognition errors: ${esc(t.errors.map(e => e.error).join(', '))}</p>` : ''}`;
+      <a download="${esc(session.sessionId)}_${esc(id)}.${ext}" href="${url}">Download audio</a>`;
     list.appendChild(div);
   }
   const json = JSON.stringify(session, null, 2);
@@ -613,18 +674,57 @@ async function run() {
   document.querySelectorAll('.eyebrow').forEach(e => { e.textContent = UI_TEXT.studyTitle; });
   session.materialsHash = await materialsHash();
 
+  // 0) Sign in anonymously and check there is still room (behind the consent screen, while assets load)
+  const gate = OFFLINE ? Promise.resolve(null) : (async () => {
+    try {
+      await db.connect();
+      const st = await db.studyStatus(IS_TEST);
+      session.statusAtLoad = st;
+      return st.full ? 'full' : null;
+    } catch (err) {
+      console.error(err);
+      return 'connection';
+    }
+  })();
+
   // 1) Consent (avatar + question audio keep loading behind this screen)
-  await consentScreen();
+  await consentScreen(gate);
 
   // 2) Microphone permission + check, before anything else happens
   await microphoneScreen();
 
-  // 0) Group assignment, once the participant can actually take part
-  session.assignment = GROUP_OVERRIDE
-    ? { group: GROUP_OVERRIDE, method: 'override (?group=, testing)' }
-    : assignGroup();
+  // 3) Group assignment, once the participant can actually take part: the database picks the group
+  //    with the fewest occupied slots (see claim_slot in supabase/01_schema.sql)
+  if (OFFLINE) {
+    session.assignment = { group: GROUP_OVERRIDE, method: 'offline preview (?group=), not saved' };
+  } else {
+    let r;
+    try {
+      r = await db.claimSlot({
+        prolificPid: PROLIFIC.pid, studyId: PROLIFIC.studyId, sessionIdProlific: PROLIFIC.sessionId,
+        consentAt: session.consent.at, isTest: IS_TEST
+      });
+    } catch (err) {
+      console.error(err);
+      stopMicrophone();
+      return showMessage('connection');
+    }
+    if (r.status !== 'assigned') {
+      stopMicrophone();
+      return showMessage(r.status === 'already_completed' ? 'alreadyCompleted' : 'full');
+    }
+    session.sessionId = r.session_id;
+    session.assignment = { group: r.group, method: 'database claim_slot()' };
+  }
   session.group = session.assignment.group;
   mark('group_assigned', { group: session.group });
+  save('session info', {
+    materials_hash: session.materialsHash,
+    audio_manifest_sha256: session.audio.manifestSha256,
+    user_agent: navigator.userAgent,
+    microphone: session.microphone
+  });
+  snapshot();
 
   // 3) Familiarization (shared instructions + the one standard encouragement) + dialogue
   showScreen('stage');
@@ -647,17 +747,66 @@ async function run() {
   await runQuestionnaire();
   await demographicsPage();
 
-  // 5) End / debrief
+  // 5) Save everything, mark the session complete in the database, then the end / debrief page
   currentStep = 'end';
-  await Promise.all(pendingTranscripts);
+  let completionCode = null; // from the database, only for a complete session
+  $('end-heading').textContent = UI_TEXT.end.heading;
+  $('end-text').textContent = UI_TEXT.saving.inProgress;
+  showScreen('screen-end');
   session.completedAt = new Date().toISOString();
   mark('completed');
-  $('end-heading').textContent = UI_TEXT.end.heading;
+  if (!OFFLINE) {
+    const retryNote = setInterval(() => {
+      if (db.dbState.retrying) $('end-text').textContent = UI_TEXT.saving.retrying;
+    }, 1000);
+    snapshot();
+    await db.flush();
+    let completed = false;
+    if (!db.dbState.failed.length) {
+      for (let attempt = 0; attempt < 5 && !completed; attempt++) {
+        try {
+          const r = await db.completeSession();
+          completed = r.completed === true;
+          completionCode = r.completion_code || null;
+        } catch (err) {
+          console.error('complete_session', err);
+          session.completeError = err.message || String(err);
+          if (err.code) break;               // refused by the database (e.g. incomplete): do not retry
+          await sleep(2000 * (attempt + 1)); // network: retry
+        }
+      }
+    }
+    clearInterval(retryNote);
+    session.databaseCompleted = completed;
+    session.saveFailures = db.dbState.failed;
+    mark(completed ? 'database_completed' : 'database_not_completed');
+    updateDebug();
+    if (!completed) {
+      $('end-text').textContent = UI_TEXT.saving.failed;
+      if (DEBUG) renderTestingOutput();
+      return;
+    }
+  }
   $('end-text').textContent = UI_TEXT.end.body;
-  $('support-heading').textContent = UI_TEXT.end.supportHeading;
-  $('support-text').textContent = UI_TEXT.end.support;
+  // back to Prolific with the completion code: shown only once the database has accepted the session as complete
+  if (completionCode) {
+    $('prolific-text').textContent = UI_TEXT.end.prolific.text;
+    const btn = $('btn-prolific');
+    btn.textContent = UI_TEXT.end.prolific.button;
+    btn.onclick = () => {
+      mark('return_to_prolific');
+      location.href = PROLIFIC_COMPLETION_URL + encodeURIComponent(completionCode);
+    };
+    $('prolific').hidden = false;
+  }
+  const E = UI_TEXT.end;
+  $('support-heading').textContent = E.supportHeading;
+  $('support-text').textContent = E.support;
+  $('support-resources').innerHTML = E.resources.map(r =>
+    `<li><span class="region">${esc(r.region)}</span> ${esc(r.service)}: ${esc(r.contact)}</li>`).join('');
+  $('support-emergency').textContent = E.emergency;
+  $('support').hidden = false;
   if (DEBUG) renderTestingOutput();
-  showScreen('screen-end');
 }
 
 run().catch(err => {

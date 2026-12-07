@@ -33,9 +33,13 @@ export const UI_TEXT = deepFreeze({
   consent: {
     heading: "Consent to take part",
     body: [
-      "In this study, you will have a short spoken conversation with a virtual listener and then answer a few questions. Taking part is voluntary, and you can stop at any time.",
-      "During the conversation, your spoken answers will be audio-recorded and automatically transcribed into text.",
-      "The listener you will talk to is a computer-animated character, and its voice is AI-generated, not a human voice."
+      "In this study, you will have a short spoken conversation with a virtual listener and then answer some questions about the conversation and about yourself.",
+      "During the conversation, the listener will ask you about your day and about something from your past that you still feel some regret about. You decide what to talk about and how much to share. Recalling a regret may bring up some uncomfortable feelings.",
+      "Your spoken answers will be audio-recorded. The recordings and your answers are stored on a secure cloud server. After data collection, the recordings will be transcribed into text automatically using a service provided by OpenAI.",
+      "The listener you will talk to is a computer-animated character, and its voice is AI-generated, not a human voice.",
+      "We record your Prolific ID so that we can confirm your participation. We do not ask for your name.",
+      "Taking part is voluntary. You can stop at any time by closing this page. If you have any questions, you can contact the researcher through Prolific's messaging system.",
+      "To take part, you must be at least 18 years old and a native English speaker."
     ],
     agree: "I have read the information above and agree to take part.",
     notInCrisis: "I am not currently experiencing a serious mental health crisis or severe psychological distress.",
@@ -70,14 +74,47 @@ export const UI_TEXT = deepFreeze({
     send: "Send",
     rerecord: "Re-record"
   },
+  // Shown instead of the study when it cannot (or need not) be taken
+  unavailable: {
+    full: {
+      heading: "This study is full",
+      body: "Thank you for your interest. All places in this study have now been filled, so it is not possible to take part. Please close this page and return the study on Prolific."
+    },
+    alreadyCompleted: {
+      heading: "You have already taken part",
+      body: "Our records show that you have already completed this study. Thank you — you do not need to take part again."
+    },
+    connection: {
+      heading: "Connection problem",
+      body: "The study could not connect to its server. Please check your internet connection and reload this page."
+    }
+  },
+  saving: {
+    inProgress: "Saving your answers… Please keep this page open.",
+    retrying: "Your answers are still being saved. Please check your internet connection and keep this page open — saving will continue automatically.",
+    failed: "Something went wrong while saving your answers. Please contact the researcher through Prolific."
+  },
   continueButton: "Continue",
   nextButton: "Next",
   progress: "Page {n} of {total}", // questionnaire pages only (never during the conversation)
   end: {
     heading: "Thank you",
-    body: "Thank you for taking part in this study. You can now close this page.",
+    body: "Thank you for taking part in this study.",
+    prolific: {
+      text: "Please click the button below to return to Prolific. This confirms that you have completed the study.",
+      button: "Return to Prolific"
+    },
     supportHeading: "Support",
-    support: "Talking about regrets can bring up difficult feelings. If you feel upset after this conversation, please consider talking to someone you trust, or contact a mental health professional or a local support line."
+    support: "Talking about regrets can bring up difficult feelings. If you feel upset after this conversation, please consider talking to someone you trust, or contact a mental health professional or one of these support lines:",
+    // checked against each service's official website, 2026-12-07
+    resources: [
+      { region: "United Kingdom and Ireland", service: "Samaritans", contact: "call 116 123" },
+      { region: "United States", service: "988 Suicide & Crisis Lifeline", contact: "call or text 988" },
+      { region: "Canada", service: "9-8-8 Suicide Crisis Helpline", contact: "call or text 9-8-8" },
+      { region: "Australia", service: "Lifeline", contact: "call 13 11 14 or text 0477 13 11 14" },
+      { region: "New Zealand", service: "Need to talk? 1737", contact: "call or text 1737" }
+    ],
+    emergency: "These services are available 24 hours a day. If you are in immediate danger, please call your local emergency number."
   }
 });
 

@@ -159,6 +159,10 @@
     /* End page */
     .support { background: var(--accent-soft); border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 8px; }
     .support h2 { font-size: 16px; }
+    .support ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+    .support .region { font-weight: 600; }
+    .support .region::after { content: " —"; font-weight: 400; }
+    #prolific { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
 
     /* Testing output (?debug only) */
     #session-dump { display: flex; flex-direction: column; gap: 12px; border-top: 1px dashed var(--line); padding-top: 18px; }
@@ -177,7 +181,8 @@
     {
       "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js/+esm",
       "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
-      "talkinghead": "https://cdn.jsdelivr.net/gh/met4citizen/TalkingHead@1.8.2/modules/talkinghead.mjs"
+      "talkinghead": "https://cdn.jsdelivr.net/gh/met4citizen/TalkingHead@1.8.2/modules/talkinghead.mjs",
+      "@supabase/supabase-js": "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/+esm"
     }
   }
   </script>
@@ -259,14 +264,28 @@
     </div>
   </section>
 
+  <section id="screen-message" class="overlay" hidden>
+    <div class="card">
+      <p class="eyebrow"></p>
+      <h1 id="message-heading"></h1>
+      <p id="message-text"></p>
+    </div>
+  </section>
+
   <section id="screen-end" class="overlay" hidden>
     <div class="card">
       <p class="eyebrow"></p>
       <h1 id="end-heading"></h1>
       <p id="end-text"></p>
-      <div class="support">
+      <div id="prolific" hidden>
+        <p id="prolific-text"></p>
+        <button id="btn-prolific" class="primary" type="button"></button>
+      </div>
+      <div class="support" id="support" hidden>
         <h2 id="support-heading"></h2>
         <p id="support-text"></p>
+        <ul id="support-resources"></ul>
+        <p id="support-emergency"></p>
       </div>
       <div id="session-dump" hidden>
         <h2>Testing only (?debug)</h2>
