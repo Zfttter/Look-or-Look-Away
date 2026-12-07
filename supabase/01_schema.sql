@@ -24,7 +24,7 @@ create table public.study_config (
   release_after    interval not null default interval '20 minutes', -- unfinished slot is freed after this much inactivity
   completion_code  text                                           -- Prolific completion code; given only by complete_session()
 );
-insert into public.study_config (completion_code) values ('C1MHRXUA');
+insert into public.study_config (completion_code) values ('C1QGIRAG');
 
 -- ---------- One row per participant attempt ----------
 create table public.sessions (

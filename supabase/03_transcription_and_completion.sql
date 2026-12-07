@@ -12,7 +12,7 @@
 
 -- settings: 20-minute release (confirmed) + completion code
 alter table public.study_config add column if not exists completion_code text;
-update public.study_config set release_after = interval '20 minutes', completion_code = 'C1MHRXUA';
+update public.study_config set release_after = interval '20 minutes', completion_code = 'C1QGIRAG';
 
 -- transcription bookkeeping (filled by the transcription script)
 alter table public.sessions add column if not exists transcription_model text;
