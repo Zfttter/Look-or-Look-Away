@@ -2,6 +2,8 @@
 // The only group-dependent content is which distinctiveness-check items are shown (see
 // distinctivenessItems), and those items are themselves fixed text.
 
+import { COUNTRIES } from './countries.js';
+
 const deepFreeze = (o) => {
   Object.values(o).forEach(v => { if (v && typeof v === 'object') deepFreeze(v); });
   return Object.freeze(o);
@@ -63,12 +65,14 @@ export const UI_TEXT = deepFreeze({
   },
   answer: {
     listening: "I'm listening…",
+    startingOver: "Starting over…",
     hint: "Take your time — there's no rush.",
     send: "Send",
     rerecord: "Re-record"
   },
   continueButton: "Continue",
   nextButton: "Next",
+  progress: "Page {n} of {total}", // questionnaire pages only (never during the conversation)
   end: {
     heading: "Thank you",
     body: "Thank you for taking part in this study. You can now close this page.",
@@ -86,8 +90,10 @@ export const DEMOGRAPHICS = deepFreeze({
     { id: 'gender', type: 'choice', label: "What is your gender?",
       options: ["Woman", "Man", "Non-binary", "Prefer to self-describe", "Prefer not to say"],
       selfDescribe: "Prefer to self-describe", selfDescribePlaceholder: "Please describe" },
-    { id: 'nationality', type: 'text', label: "What is your nationality?" },
-    { id: 'nativeLanguage', type: 'text', label: "What is your native (first) language?" },
+    { id: 'nationality', type: 'select', label: "What is your nationality?",
+      prompt: "Select a country or region",
+      commonLabel: "Common", common: ["United Kingdom", "United States", "Canada", "Australia", "Ireland", "New Zealand"],
+      allLabel: "All countries and regions", options: COUNTRIES, extra: ["Prefer not to say"] },
     { id: 'education', type: 'choice', label: "What is the highest level of education you have completed?",
       options: ["Less than high school", "High school diploma or equivalent", "Some college, no degree",
                 "Associate degree", "Bachelor's degree", "Master's degree", "Doctoral or professional degree",

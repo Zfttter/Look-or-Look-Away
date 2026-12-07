@@ -51,13 +51,23 @@
 
     /* ---------- dialogue stage: the avatar is the visual centre ---------- */
     #stage { display: grid; grid-template-columns: 68% 32%; height: 100vh; }
+    #avatar-wrap { position: relative; overflow: hidden; }
     #avatar { width: 100%; height: 100%; background: var(--stage); }
+    /* Subtitle: one low-key line just below her head, only while she speaks, so a glance at it keeps the eyes
+       near her face. (Vertical FOV is fixed, so her head sits at the same height fraction at any window size.) */
+    #subtitle {
+      position: absolute; left: 50%; top: 62.5%; transform: translateX(-50%);
+      max-width: 78%; width: max-content; text-align: center; pointer-events: none;
+      font-size: 15px; line-height: 1.4; color: rgba(59, 52, 46, .78);
+      background: rgba(250, 246, 241, .55); border-radius: 8px; padding: 4px 12px;
+      opacity: 0; transition: opacity .35s ease;
+    }
+    #subtitle.show { opacity: 1; }
     #dialogue-panel {
       background: var(--panel); border-left: 1px solid var(--line);
       display: flex; flex-direction: column; justify-content: center; overflow-y: auto;
     }
     .panel-inner { padding: 40px 36px; display: flex; flex-direction: column; gap: 26px; }
-    #line { font-size: 14px; line-height: 1.6; color: var(--muted); }   /* small, muted aid */
 
     #instructions { display: flex; flex-direction: column; gap: 14px; }
     #instructions p { font-size: 16px; line-height: 1.65; color: var(--ink-soft); }
@@ -68,14 +78,17 @@
     /* answering: calm, no timer, no warning colours */
     #answer { display: flex; flex-direction: column; gap: 14px; }
     .listening { display: flex; align-items: center; gap: 12px; font-size: 17px; color: var(--ink-soft); }
+    /* listening dot: a calm ~2.6 s breathing cycle, clearly visible, never a fast blink */
     .breath {
-      width: 12px; height: 12px; border-radius: 50%; background: var(--warm); flex: none;
-      animation: breathe 5s ease-in-out infinite;
+      width: 14px; height: 14px; border-radius: 50%; background: var(--warm); flex: none;
+      animation: breathe 2.6s ease-in-out infinite;
     }
     @keyframes breathe {
-      0%, 100% { transform: scale(.85); opacity: .45; }
-      50%      { transform: scale(1.25); opacity: .95; }
+      0%, 100% { transform: scale(.75); opacity: .45; box-shadow: 0 0 0 0 rgba(210, 156, 110, 0); }
+      50%      { transform: scale(1.35); opacity: 1;   box-shadow: 0 0 0 7px rgba(210, 156, 110, .18); }
     }
+    .listening.restarting { color: var(--muted); }
+    .listening.restarting .breath { animation: none; transform: scale(.6); opacity: .3; transition: transform .3s, opacity .3s; }
     @media (prefers-reduced-motion: reduce) { .breath { animation: none; opacity: .8; } }
     #answer-hint { font-size: 14px; color: var(--muted); }
     .answer-buttons { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; }
@@ -118,7 +131,18 @@
     table.likert .anchor { display: block; font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.3; }
     table.likert input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; margin: 0; }
 
+    /* Progress (questionnaire pages only) */
+    .progress { display: flex; align-items: center; gap: 14px; }
+    .progress-track { flex: 1; height: 6px; background: #efe8df; border-radius: 3px; overflow: hidden; }
+    .progress-fill { height: 100%; width: 0; background: var(--accent); border-radius: 3px; transition: width .4s ease; }
+    .progress-label { font-size: 13px; color: var(--muted); white-space: nowrap; }
+
     /* Demographics */
+    .field select {
+      font: inherit; font-size: 15px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+      max-width: 360px; color: var(--ink); background: #fff;
+    }
+    .field select:focus { outline: 2px solid #b9d0c7; border-color: #b9d0c7; }
     .field { display: flex; flex-direction: column; gap: 10px; padding-bottom: 20px; border-bottom: 1px solid #f1ebe4; }
     .field:last-child { border-bottom: none; padding-bottom: 0; }
     .field > .q { font-size: 15px; font-weight: 500; color: var(--ink); }
@@ -162,7 +186,10 @@
 
 <body>
   <main id="stage">
-    <div id="avatar"></div>
+    <div id="avatar-wrap">
+      <div id="avatar"></div>
+      <div id="subtitle" aria-hidden="true"></div>
+    </div>
     <section id="dialogue-panel">
       <div class="panel-inner">
         <div id="instructions" hidden>
@@ -170,9 +197,8 @@
           <p id="instr-body"></p>
           <p id="instr-encouragement" class="encouragement"></p>
         </div>
-        <p id="line"></p>
         <div id="answer" hidden>
-          <div class="listening"><span class="breath" aria-hidden="true"></span><span id="listening-text"></span></div>
+          <div class="listening" id="listening"><span class="breath" aria-hidden="true"></span><span id="listening-text"></span></div>
           <p id="answer-hint"></p>
           <div class="answer-buttons">
             <button id="btn-send" class="primary" type="button"></button>
@@ -214,6 +240,7 @@
 
   <section id="screen-questionnaire" class="overlay" hidden>
     <div class="card wide">
+      <div class="progress"><div class="progress-track"><div class="progress-fill"></div></div><span class="progress-label"></span></div>
       <p class="eyebrow"></p>
       <p id="q-prompt"></p>
       <form id="q-form" onsubmit="return false"></form>
@@ -223,6 +250,7 @@
 
   <section id="screen-demographics" class="overlay" hidden>
     <div class="card">
+      <div class="progress"><div class="progress-track"><div class="progress-fill"></div></div><span class="progress-label"></span></div>
       <p class="eyebrow"></p>
       <h1 id="demo-heading"></h1>
       <p id="demo-prompt"></p>

@@ -209,8 +209,79 @@ async function gazeTo(state, rec, key = 'gaze') {
   mark('gaze_transition_end', { step: rec.id, to: state });
 }
 
+// ---- subtitle under her head: short phrases, shown word-synchronously while she speaks ----
+// Each sentence is one phrase if it has ≤ SUB_MAX words; longer sentences are split at the comma/dash closest
+// to the middle (both sides ≥ 3 words), otherwise into equal parts — no orphaned one-word tails.
+const SUB_MAX = 11;
+const isWordTok = (t) => /[\p{L}\p{N}]/u.test(t); // same word definition as the rendered word timings
+const wordsIn = (toks) => toks.filter(isWordTok).length;
+
+function splitPhrase(toks) {
+  const n = wordsIn(toks);
+  if (n <= SUB_MAX) return [toks];
+  let best = -1, bestDiff = Infinity, before = 0;
+  toks.forEach((t, k) => {
+    if (isWordTok(t)) before++;
+    if (k < toks.length - 1 && /[,;:—]$/.test(t) && before >= 3 && n - before >= 3 && Math.abs(2 * before - n) < bestDiff) {
+      best = k; bestDiff = Math.abs(2 * before - n);
+    }
+  });
+  if (best >= 0) return [...splitPhrase(toks.slice(0, best + 1)), ...splitPhrase(toks.slice(best + 1))];
+  const parts = Math.ceil(n / (SUB_MAX - 1));
+  const per = Math.ceil(n / parts);
+  const out = [[]];
+  let w = 0;
+  for (const t of toks) {
+    if (isWordTok(t) && w > 0 && w % per === 0 && out.at(-1).some(isWordTok)) out.push([]);
+    out.at(-1).push(t);
+    if (isWordTok(t)) w++;
+  }
+  return out;
+}
+
+function subtitleChunks(text) {
+  const sentences = [[]];
+  for (const tok of text.match(/\S+/g)) {
+    sentences.at(-1).push(tok);
+    if (/[.?!]$/.test(tok)) sentences.push([]);
+  }
+  const chunks = [];
+  let wi = 0;
+  for (const toks of sentences.filter(s => s.length).flatMap(splitPhrase)) {
+    const n = wordsIn(toks);
+    if (n === 0) { if (chunks.length) chunks.at(-1).text += ' ' + toks.join(' '); continue; }
+    chunks.push({ text: toks.join(' '), firstWord: wi });
+    wi += n;
+  }
+  return { wordCount: wi, chunks };
+}
+
+function subtitleFor(text, prompt) {
+  const { wordCount, chunks } = subtitleChunks(text);
+  if (wordCount !== prompt.words.length) console.warn(`subtitle words ${wordCount} ≠ audio words ${prompt.words.length} for ${prompt.id}`);
+  const byWord = new Map(chunks.map(c => [c.firstWord, c.text]));
+  const el = $('subtitle');
+  return {
+    onWord: (i) => { if (byWord.has(i)) { el.textContent = byWord.get(i); el.classList.add('show'); } },
+    hide: () => { el.classList.remove('show'); }
+  };
+}
+
 // Recognizers of earlier answers still finalizing in the background (never run two at once)
 const pendingTranscripts = [];
+
+// "I'm listening…" with the breathing dot restarted from the beginning, or the brief "Starting over…" state
+function setListening(on) {
+  const box = $('listening');
+  box.classList.toggle('restarting', !on);
+  $('listening-text').textContent = on ? UI_TEXT.answer.listening : UI_TEXT.answer.startingOver;
+  if (on) {
+    const dot = box.querySelector('.breath');
+    dot.style.animation = 'none';
+    void dot.offsetWidth; // restart the CSS animation
+    dot.style.animation = '';
+  }
+}
 
 // Spoken answer with Send / Re-record. No timer, no limit, no live transcript on screen.
 // A re-recorded attempt is discarded (audio + transcript); only its timing is kept.
@@ -222,6 +293,7 @@ async function recordAnswer(step, rec) {
   for (let attempt = 1; ; attempt++) {
     await Promise.all(pendingTranscripts);
     const answer = startAnswer(mic.stream, { stepId: step.id });
+    setListening(true);
     if (attempt === 1) rec.recordingStartedAt = Math.round(answer.startedAt);
     activity = `listening (attempt ${attempt})`;
     send.disabled = true;
@@ -239,9 +311,10 @@ async function recordAnswer(step, rec) {
     rerecord.disabled = true;
 
     if (choice === 'rerecord') {
+      // visible feedback: the old recording is gone, a new one is about to start
+      setListening(false);
       const { audioDone, transcriptDone } = answer.stop({ discard: true });
-      const a = await audioDone;
-      await transcriptDone;
+      const [a] = await Promise.all([audioDone, transcriptDone, sleep(1100)]);
       rec.discardedAttempts.push({ attempt, startedAt: a.meta.startedAt, stoppedAt: a.meta.stoppedAt, durationMs: a.meta.durationMs });
       mark('rerecord', { step: step.id, attempt });
       continue;
@@ -279,22 +352,24 @@ async function dialogueStep(step) {
   next.hidden = true;
   $('answer').hidden = true;
   $('instructions').hidden = true;
-  $('line').textContent = '';
 
   if (step.instructions) {
     $('instr-heading').textContent = step.instructions.heading;
     $('instr-body').textContent = step.instructions.body;
     $('instr-encouragement').textContent = step.instructions.encouragement;
     $('instructions').hidden = false;
-  } else {
-    $('line').textContent = step.text;
+    await nextPaint();
+    rec.textDisplayedAt = mark('text_displayed', { step: step.id }).t;
   }
-  await nextPaint();
-  rec.textDisplayedAt = mark('text_displayed', { step: step.id }).t;
 
   if (step.prompt) {
+    // the question appears only as a subtitle under her head, phrase by phrase as she says it,
+    // and fades out when she finishes; nothing is shown while the participant answers
     activity = 'speaking';
-    const s = await listener.speak(prompts[step.prompt]);
+    mark('speech_start', { step: step.id });
+    const sub = subtitleFor(step.text, prompts[step.prompt]);
+    const s = await listener.speak(prompts[step.prompt], { onWord: sub.onWord });
+    sub.hide();
     rec.speech = {
       file: prompts[step.prompt].file,
       startedAt: Math.round(s.startedAt), endedAt: Math.round(s.endedAt),
@@ -346,8 +421,17 @@ function scaleHeader(scale) {
   return `<thead><tr><th></th>${cells.join('')}</tr></thead>`;
 }
 
+// Progress bar on the post-conversation pages only: FHS, manipulation check, topic check, demographics
+const QUESTIONNAIRE_PAGES = 4;
+function setProgress(screenId, n) {
+  const box = $(screenId).querySelector('.progress');
+  box.querySelector('.progress-fill').style.width = `${Math.round(n / QUESTIONNAIRE_PAGES * 100)}%`;
+  box.querySelector('.progress-label').textContent = UI_TEXT.progress.replace('{n}', n).replace('{total}', QUESTIONNAIRE_PAGES);
+}
+
 // rows: [{ id, label }]. Resolves with { shownAt, submittedAt, raw: { id: value } }.
-async function likertPage({ prompt, rows, scale }) {
+async function likertPage({ prompt, rows, scale, page }) {
+  setProgress('screen-questionnaire', page);
   const form = $('q-form');
   const btn = $('btn-q-next');
   $('q-prompt').textContent = prompt || '';
@@ -383,6 +467,7 @@ async function runQuestionnaire() {
   // 1) FHS (must come first)
   currentStep = 'FHS';
   const fhsPage = await likertPage({
+    page: 1,
     prompt: FHS.prompt,
     rows: FHS.items.map(it => ({ id: it.id, label: `${FHS_STEM_PREFIX} ${it.text}` })),
     scale: FHS.scale
@@ -399,6 +484,7 @@ async function runQuestionnaire() {
   currentStep = 'manipulation check';
   const mcItems = [...MANIPULATION_CHECK.perceivedGaze, ...distinctivenessItems(session.group)];
   const mcPage = await likertPage({
+    page: 2,
     rows: mcItems.map(it => ({ id: it.id, label: it.text })),
     scale: MANIPULATION_CHECK.scale
   });
@@ -412,6 +498,7 @@ async function runQuestionnaire() {
   // 3) Topic emotionality check
   currentStep = 'topic check';
   const topicPage = await likertPage({
+    page: 3,
     rows: TOPIC_CHECK.items.map(it => ({ id: it.id, label: it.text })),
     scale: TOPIC_CHECK.scale
   });
@@ -431,7 +518,18 @@ async function demographicsPage() {
   $('demo-heading').textContent = D.heading;
   $('demo-prompt').textContent = D.prompt;
   btn.textContent = UI_TEXT.continueButton;
+  setProgress('screen-demographics', 4);
+  const opts = (list) => list.map(o => `<option value="${esc(o)}">${esc(o)}</option>`).join('');
   form.innerHTML = D.items.map(it => {
+    if (it.type === 'select') {
+      return `<div class="field"><label class="q" for="demo-${it.id}">${esc(it.label)}</label>
+        <select id="demo-${it.id}" name="${it.id}">
+          <option value="" disabled selected>${esc(it.prompt)}</option>
+          <optgroup label="${esc(it.commonLabel)}">${opts(it.common)}</optgroup>
+          <optgroup label="${esc(it.allLabel)}">${opts(it.options)}</optgroup>
+          ${opts(it.extra)}
+        </select></div>`;
+    }
     if (it.type === 'choice') {
       return `<div class="field"><span class="q">${esc(it.label)}</span><div class="options">${it.options.map(o => `
         <label><input type="radio" name="${it.id}" value="${esc(o)}"> ${esc(o)}</label>`).join('')}
@@ -443,6 +541,7 @@ async function demographicsPage() {
   }).join('');
 
   const value = (it) => {
+    if (it.type === 'select') return form.querySelector(`select[name="${it.id}"]`).value || null;
     if (it.type === 'choice') {
       const v = form.querySelector(`input[name="${it.id}"]:checked`)?.value ?? null;
       if (v && it.selfDescribe && v === it.selfDescribe) {

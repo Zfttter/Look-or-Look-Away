@@ -178,15 +178,17 @@ export async function createListener(nodeAvatar, { avatarUrl = './avatars/brunet
   }
 
   // Say one pre-rendered prompt ({ buffer: AudioBuffer, words, wtimes, wdurations }) with lip-sync.
-  // Resolves when the audio has finished (library leaves the speaking state). performance.now() ms.
-  function speak(prompt) {
+  // onWord(index) is called as each word is spoken (the library's subtitle callback, on the same clock as
+  // the lip-sync). Resolves when the audio has finished (library leaves the speaking state). performance.now() ms.
+  function speak(prompt, { onWord = null } = {}) {
     return new Promise(resolve => {
       if (head.isSpeaking) head.stopSpeaking();
       const startedAt = performance.now();
+      let wordIndex = 0;
       head.speakAudio({
         audio: prompt.buffer,
         words: [...prompt.words], wtimes: [...prompt.wtimes], wdurations: [...prompt.wdurations]
-      }, { ...SPEAK_OPTIONS });
+      }, { ...SPEAK_OPTIONS }, onWord ? () => onWord(wordIndex++) : null);
       const poll = () => {
         if (head.isSpeaking) requestAnimationFrame(poll);
         else resolve({ startedAt, endedAt: performance.now() });
