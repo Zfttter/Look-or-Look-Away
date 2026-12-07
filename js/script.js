@@ -18,7 +18,25 @@ export const DIALOGUE = deepFreeze({
   closing: "Thank you for sharing. That's the end of our conversation. Next, please complete a few short questions."
 });
 
-const LIKERT_5 = ['Strongly disagree', 'Disagree', 'Neutral', 'Agree', 'Strongly agree'];
+// Shown once, before the conversation, identically to every participant in every group. This is the ONLY
+// encouragement: there are no prompts during the conversation that depend on what (or how much) someone says.
+export const INSTRUCTIONS = deepFreeze({
+  encouragement: "Please share in as much detail as you feel comfortable with — there are no right or wrong answers, and you can take your time."
+});
+
+// After each spoken answer: the automatic transcript is shown, with an OPTIONAL box to correct or add to it.
+// The spoken answer (audio + transcript) is the primary data; typing is never required.
+export const ANSWER_REVIEW = deepFreeze({
+  doneButton: "Done answering",
+  transcribing: "Transcribing…",
+  heading: "Here is what we heard (automatic transcript):",
+  empty: "(No transcript is available for this answer.)",
+  editButton: "Correct or add something (optional)",
+  editHint: "You can fix any words that were misheard or add anything you'd like. This is optional — if the transcript looks fine, just click Next.",
+  nextButton: "Next"
+});
+
+const LIKERT_5 =['Strongly disagree', 'Disagree', 'Neutral', 'Agree', 'Strongly agree'];
 const LIKERT_7 = { points: 7, anchors: { 1: 'strongly disagree', 7: 'strongly agree' } };
 
 // Feeling Heard Scale (Roos et al., 2023). Items 3 and 6 reverse-coded; score = mean of 8 after recoding.
@@ -74,7 +92,7 @@ export function distinctivenessItems(group) {
 
 // Fingerprint of every text constant above; saved with each session so data can be tied to the exact wording.
 export async function materialsHash() {
-  const text = JSON.stringify({ DIALOGUE, FHS, MANIPULATION_CHECK, TOPIC_CHECK });
+  const text = JSON.stringify({ DIALOGUE, INSTRUCTIONS, ANSWER_REVIEW, FHS, MANIPULATION_CHECK, TOPIC_CHECK });
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 }

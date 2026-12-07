@@ -1,1 +1,5 @@
 .DS_Store
+
+# API keys for tools/render-audio.mjs (never commit)
+.env
+.env.*

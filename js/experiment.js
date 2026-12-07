@@ -1,5 +1,6 @@
 import { createListener } from './listener.js';
-import { GROUPS, DIALOGUE, FHS, MANIPULATION_CHECK, TOPIC_CHECK, distinctivenessItems, materialsHash } from './script.js';
+import { GROUPS, DIALOGUE, INSTRUCTIONS, ANSWER_REVIEW, FHS, MANIPULATION_CHECK, TOPIC_CHECK,
+         distinctivenessItems, materialsHash } from './script.js';
 import { assignGroup, resetAssignment } from './assignment.js';
 import { loadPrompts } from './prompts.js';
 import { requestMicrophone, transcriptionAvailable, levelMeter, startAnswer } from './recorder.js';
@@ -33,7 +34,7 @@ const PLACEHOLDER = {
     unsupported: "This browser cannot record audio. Please use the latest version of Google Chrome.",
     other: "The microphone could not be started. Please click Try again."
   },
-  familiarization: "[Placeholder: interface familiarization. The listener will ask you questions out loud. When she has finished asking and the red \"Recording\" sign appears, please answer aloud. Click Next when you have finished your answer.]",
+  familiarization: "[Placeholder: interface familiarization. The listener will ask you questions out loud. When she has finished asking and the red \"Recording\" sign appears, please answer aloud, then click \"Done answering\". You will then see an automatic transcript of your answer, which you can correct if you wish.]",
   end: "[Placeholder: end of study / debriefing.]"
 };
 
@@ -177,22 +178,69 @@ function setRecordingIndicator(on) {
   $('rec-indicator').hidden = !on;
 }
 
-const pendingTranscripts = [];
+// After a spoken answer: show the automatic transcript; correcting / adding text is optional and
+// the transcript stays the default (Next is available immediately, nothing has to be typed).
+async function reviewAnswer(transcript) {
+  const tr = $('review-transcript');
+  const wrap = $('review-edit-wrap');
+  const edit = $('review-edit');
+  const editBtn = $('btn-edit');
+  const btn = $('btn-next');
+  const original = (transcript.text || '').trim();
+
+  tr.className = original ? '' : 'empty';
+  tr.textContent = original || ANSWER_REVIEW.empty;
+  edit.value = original;
+  wrap.hidden = true;
+  editBtn.hidden = false;
+  let editOpenedAt = null;
+  editBtn.onclick = () => {
+    editBtn.hidden = true;
+    wrap.hidden = false;
+    editOpenedAt = Math.round(performance.now());
+    edit.focus();
+  };
+  const shownAt = Math.round(performance.now());
+  btn.textContent = ANSWER_REVIEW.nextButton;
+  btn.disabled = false;
+  await clicked(btn);
+  btn.disabled = true;
+  editBtn.onclick = null;
+
+  const finalText = edit.value.trim();
+  const changed = editOpenedAt !== null && finalText !== original;
+  return {
+    shownAt, submittedAt: Math.round(performance.now()),
+    editOpened: editOpenedAt !== null, editOpenedAt,
+    changed,
+    revisedText: changed ? finalText : null // null = participant kept the automatic transcript
+  };
+}
 
 // Step sequence:
 //   before (optional, awaited) -> text shown -> she says the question (prompt) ->
-//   recording starts (record steps) + afterSpeech (optional) -> Next enabled once afterSpeech is done ->
-//   click -> recording continues RECORDING_TAIL_MS, then stops -> next step.
+//   [record steps] recording starts + afterSpeech (optional) -> "Done answering" enabled once afterSpeech is
+//   done -> click -> recording continues RECORDING_TAIL_MS, then stops -> transcript shown for optional
+//   correction -> Next -> next step.
 async function dialogueStep(step) {
   currentStep = step.id;
   const rec = { id: step.id };
   const btn = $('btn-next');
   btn.disabled = true;
+  btn.textContent = ANSWER_REVIEW.nextButton;
   setRecordingIndicator(false);
+  $('review').hidden = true;
+  $('instructions').hidden = true;
+  $('line').textContent = '';
 
   if (step.before) await step.before(rec);
 
-  $('line').textContent = step.text;
+  if (step.instructions) {
+    $('instructions').innerHTML = step.instructions.map(p => `<p>${esc(p)}</p>`).join('');
+    $('instructions').hidden = false;
+  } else {
+    $('line').textContent = step.text;
+  }
   await nextPaint();
   rec.textDisplayedAt = mark('text_displayed', { step: step.id }).t;
 
@@ -210,7 +258,6 @@ async function dialogueStep(step) {
 
   let answer = null;
   if (step.record) {
-    await Promise.all(pendingTranscripts); // never two recognizers at once (normally long finished)
     liveTranscript = '';
     answer = startAnswer(mic.stream, {
       stepId: step.id,
@@ -218,6 +265,7 @@ async function dialogueStep(step) {
     });
     rec.recordingStartedAt = Math.round(answer.startedAt);
     activity = '● recording';
+    btn.textContent = ANSWER_REVIEW.doneButton;
     setRecordingIndicator(true);
     mark('recording_start', { step: step.id });
   }
@@ -227,23 +275,40 @@ async function dialogueStep(step) {
   btn.disabled = false;
   await clicked(btn);
   btn.disabled = true;
-  rec.advancedAt = mark('advanced', { step: step.id }).t;
 
   if (answer) {
+    rec.answerDoneAt = mark('answer_done', { step: step.id }).t;
     await sleep(RECORDING_TAIL_MS);
     setRecordingIndicator(false);
-    activity = '-';
+    activity = 'transcribing';
     const { audioDone, transcriptDone } = answer.stop();
+
+    $('review-heading').textContent = ANSWER_REVIEW.heading;
+    $('review-transcript').className = 'pending';
+    $('review-transcript').textContent = ANSWER_REVIEW.transcribing;
+    $('btn-edit').textContent = ANSWER_REVIEW.editButton;
+    $('btn-edit').hidden = true;
+    $('review-edit-hint').textContent = ANSWER_REVIEW.editHint;
+    $('review-edit-wrap').hidden = true;
+    $('review').hidden = false;
+
     const a = await audioDone;
     recordingBlobs[step.id] = a.blob;
     session.recordings[step.id] = a.meta;
     rec.recording = { durationMs: a.meta.durationMs, sizeBytes: a.meta.sizeBytes };
     mark('recording_stop', { step: step.id, durationMs: a.meta.durationMs });
-    pendingTranscripts.push(transcriptDone.then(t => {
-      session.transcripts[step.id] = t;
-      mark('transcript_final', { step: step.id, words: t.text ? t.text.split(/\s+/).length : 0 });
-    }));
+
+    const t = await transcriptDone;
+    session.transcripts[step.id] = t;
+    mark('transcript_final', { step: step.id, words: t.text ? t.text.split(/\s+/).length : 0 });
+
+    activity = 'review';
+    const review = await reviewAnswer(t);
+    t.participantRevision = review;  // kept separate: the automatic transcript itself is never overwritten
+    rec.review = review;
+    activity = '-';
   }
+  rec.advancedAt = mark('advanced', { step: step.id }).t;
   session.dialogue.push(rec);
 }
 
@@ -360,6 +425,7 @@ function renderTestingOutput() {
       <audio controls src="${url}"></audio>
       <a download="${esc(session.sessionId)}_${esc(id)}.${ext}" href="${url}">Download audio</a>
       <p class="transcript">${t?.text ? esc(t.text) : '<em>(no transcript)</em>'}</p>
+      ${t?.participantRevision?.changed ? `<p class="transcript"><strong>Participant's revision:</strong> ${esc(t.participantRevision.revisedText)}</p>` : ''}
       ${t?.errors?.length ? `<p class="transcript-errors">recognition errors: ${esc(t.errors.map(e => e.error).join(', '))}</p>` : ''}`;
     list.appendChild(div);
   }
@@ -410,7 +476,7 @@ async function run() {
 
   // 3) Familiarization + dialogue (avatar present throughout)
   showScreen('stage');
-  await dialogueStep({ id: 'familiarization', text: PLACEHOLDER.familiarization });
+  await dialogueStep({ id: 'familiarization', instructions: [PLACEHOLDER.familiarization, INSTRUCTIONS.encouragement] });
   for (const step of DIALOGUE_STEPS) {
     await dialogueStep(step);
     if (step.id === 'D') stopMicrophone(); // last answer recorded
@@ -422,7 +488,6 @@ async function run() {
 
   // 5) End
   currentStep = 'end';
-  await Promise.all(pendingTranscripts);
   session.completedAt = new Date().toISOString();
   mark('completed');
   $('end-text').textContent = PLACEHOLDER.end;
