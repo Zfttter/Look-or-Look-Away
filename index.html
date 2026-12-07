@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>TalkingHead - Stage 2: Gaze States</title>
+  <style>
+    body, html {
+      width: 100%; height: 100%;
+      max-width: 900px;
+      margin: auto;
+      position: relative;
+      background-color: #202020;
+      color: white;
+      font-family: Arial, sans-serif;
+    }
+    #avatar { display: block; width: 100%; height: calc(100% - 300px); }
+    #panel {
+      position: absolute;
+      bottom: 0; left: 0; right: 0;
+      background: rgba(0,0,0,0.90);
+      padding: 10px 16px;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    #state-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 8px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid #444;
+    }
+    #state-bar .state-label {
+      font-size: 15px;
+      font-weight: bold;
+      color: #6cf;
+      min-width: 170px;
+    }
+    .btn {
+      padding: 6px 12px;
+      border: 1px solid #6cf; border-radius: 4px;
+      background: transparent; color: #6cf;
+      cursor: pointer; font-size: 13px;
+    }
+    .btn:hover { background: #6cf; color: #000; }
+    .btn.active { background: #6cf; color: #000; font-weight: bold; }
+    .slider-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 3px;
+    }
+    .slider-row label {
+      width: 210px;
+      flex-shrink: 0;
+      text-align: right;
+      font-size: 12px;
+    }
+    .slider-row input[type=range] {
+      flex: 1;
+      accent-color: #6cf;
+    }
+    .slider-row .val {
+      width: 60px;
+      text-align: left;
+      font-variant-numeric: tabular-nums;
+      color: #6cf;
+      font-size: 12px;
+    }
+    #loading {
+      position: absolute;
+      bottom: 310px; left: 10px; right: 10px;
+      font-size: 14px;
+    }
+    #log {
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px solid #444;
+      font-family: monospace;
+      font-size: 11px;
+      color: #aaa;
+      max-height: 44px;
+      overflow-y: auto;
+      white-space: pre;
+    }
+  </style>
+
+  <script type="importmap">
+  { "imports":
+    {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js/+esm",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/",
+      "talkinghead": "https://cdn.jsdelivr.net/gh/met4citizen/TalkingHead@1.8.2/modules/talkinghead.mjs"
+    }
+  }
+  </script>
+
+  <script type="module">
+    import { TalkingHead } from "talkinghead";
+
+    document.addEventListener('DOMContentLoaded', async function() {
+
+      // ============================================================
+      // RAPPORT baseline - 三个实验条件共用
+      // ============================================================
+      // All five go to the constructor: the head-move values are copied into the idle
+      // animation templates at construction time, so passing them to showAvatar() has no effect.
+      const BASELINE = Object.freeze({
+        modelMovementFactor:      0.13, // restrains full-body pose changes (pose is locked anyway)
+        avatarIdleEyeContact:     0.90, // P(each idle gaze cycle, every ~2–15 s, ends in eye contact); 0.10 = eyes look away
+        avatarIdleHeadMove:       0,    // 0 = the library never queues its 'headmove' head turns (toward the
+                                        // camera, or toward an averted gaze), in any state
+        avatarSpeakingEyeContact: 0.80, // unused (no speech)
+        avatarSpeakingHeadMove:   0.20  // unused (no speech)
+      });
+      const BASELINE_POSE = 'straight'; // symmetric, arms relaxed; random side/hip(hands-on-hips)/wide disabled
+      // Idle head yaw (bodyRotateY) range for direct gaze and downcast; library default ±0.30 rad (±17°).
+      // Pitch (bodyRotateX −0.04…+0.10) and roll (bodyRotateZ ±0.08) keep the library defaults.
+      const IDLE_HEAD_YAW = 0.09; // ±rad (~±5°)
+
+      // ============================================================
+      // Transition duration (ms) — SAME for every state change
+      // ============================================================
+      let TRANSITION_MS = 1500;
+
+      // Destination postures (tunable via sliders; values take effect on the next transition)
+      let DOWNCAST_HEAD_PITCH = 0.25; // headRotateX, + = head tilts down (radians, ~14°)
+      let DOWNCAST_EYES_DOWN  = 0.35; // eyesLookDown blend shape
+      let EYES_CLOSED_AMOUNT  = 1.00; // eyeBlinkLeft/Right blend shape, 1 = upper lid fully down
+      // On this model the closed lid seam sits slightly behind the eyeball, which shows through as a
+      // slit even at eyeBlink 1.0. Lifting the lower lid (eyeSquint) seals it; measured from the front,
+      // exposed eyeball: 0 → ~10%, 0.30 → ~3%, 0.45 → ~1%, 0.50 → ~0.4%.
+      let EYES_CLOSED_LID_LIFT = 0.45; // eyeSquintLeft/Right while closed
+      // Eyes-closed head motion: replaces the idle head anim (bodyRotateX/Y/Z −0.04…0.10 / ±IDLE_HEAD_YAW / ±0.08 rad)
+      // with a slow, tiny drift. 1 = amplitudes below; 0 = still.
+      let CLOSED_HEAD_MOTION = 1.0;
+      const CLOSED_HEAD_AMPLITUDE = { x: 0.015, y: 0.01, z: 0.005 }; // radians
+
+      // ============================================================
+      // Setup
+      // ============================================================
+      const nodeAvatar  = document.getElementById('avatar');
+      const nodeLoading = document.getElementById('loading');
+      const stateLabel  = document.getElementById('state-label');
+      const logEl       = document.getElementById('log');
+
+      function log(msg) {
+        const t = new Date().toLocaleTimeString('en', { hour12: false });
+        logEl.textContent = `[${t}] ${msg}\n` + logEl.textContent;
+      }
+
+      const head = new TalkingHead(nodeAvatar, {
+        cameraView: "upper",
+        ...BASELINE
+      });
+
+      // QUIET-LISTENER mood: built-in 'neutral' with the random 'pose' anim limited to BASELINE_POSE
+      // and the idle head yaw narrowed to IDLE_HEAD_YAW. Blinking, breathing and eye contact unchanged.
+      head.animMoods['quiet'] = {
+        ...head.animMoods['neutral'],
+        anims: head.animMoods['neutral'].anims.map(a => {
+          if (a.name === 'pose') {
+            return { name: 'pose', alt: [ { delay: [5000, 30000], vs: { pose: [BASELINE_POSE] } } ] };
+          }
+          if (a.name === 'head') {
+            return { ...a, idle: { ...a.idle, vs: { ...a.idle.vs, bodyRotateY: [[-IDLE_HEAD_YAW, IDLE_HEAD_YAW]] } } };
+          }
+          return a;
+        })
+      };
+
+      try {
+        nodeLoading.textContent = "Loading...";
+        await head.showAvatar({
+          url: './avatars/brunette.glb',
+          body: 'F',
+          avatarMood: 'quiet'
+        }, (ev) => {
+          if (ev.lengthComputable) {
+            let val = Math.min(100, Math.round(ev.loaded / ev.total * 100));
+            nodeLoading.textContent = "Loading " + val + "%";
+          }
+        });
+        nodeLoading.textContent = "";
+        // The library always starts in the 'side' pose; blend to the baseline pose now (~2 s)
+        head.playPose(BASELINE_POSE);
+      } catch (error) {
+        console.error(error);
+        nodeLoading.textContent = "Error: " + error.toString();
+        return;
+      }
+
+      window.head = head;
+
+      // ============================================================
+      // Gaze states
+      // ============================================================
+      // Each state lists the channels it holds and their values. Channels not held by the
+      // current state are left to the library's idle system.
+      const STATES = {
+        direct:   { label: 'DIRECT GAZE', targets: () => ({}) },
+        downcast: { label: 'DOWNCAST',    targets: () => ({
+                      headRotateX: DOWNCAST_HEAD_PITCH, eyesLookDown: DOWNCAST_EYES_DOWN, eyesLookUp: 0,
+                      // horizontal gaze centred: no left/right scanning from the gaze cycle
+                      eyeLookInLeft: 0, eyeLookOutLeft: 0, eyeLookInRight: 0, eyeLookOutRight: 0 }) },
+        closed:   { label: 'EYES CLOSED', calmHead: true, targets: () => ({
+                      eyeBlinkLeft: EYES_CLOSED_AMOUNT, eyeBlinkRight: EYES_CLOSED_AMOUNT,
+                      eyeSquintLeft: EYES_CLOSED_LID_LIFT, eyeSquintRight: EYES_CLOSED_LID_LIFT,
+                      // eyeballs rest centred: eye-contact rotation would shift the lid seam
+                      eyesLookDown: 0, eyesLookUp: 0,
+                      eyeLookInLeft: 0, eyeLookOutLeft: 0, eyeLookInRight: 0, eyeLookOutRight: 0 }) }
+      };
+
+      // Value a channel eases back to before being released to the idle system
+      const FREE_VALUE = {
+        headRotateX: 0, eyesLookDown: 0.1, eyesLookUp: 0, // 0.1 = neutral/quiet mood baseline
+        eyeLookInLeft: 0, eyeLookOutLeft: 0, eyeLookInRight: 0, eyeLookOutRight: 0,
+        eyeBlinkLeft: 0, eyeBlinkRight: 0, eyeSquintLeft: 0, eyeSquintRight: 0
+      };
+
+      // ============================================================
+      // Idle head anim swap (eyes-closed only)
+      // ============================================================
+      const BODY_CHANNELS = ['bodyRotateX', 'bodyRotateY', 'bodyRotateZ'];
+      const NORMAL_HEAD_TEMPLATE = head.animMoods['quiet'].anims.find(a => a.name === 'head');
+      let headAnimMode = 'normal';
+
+      function calmHeadTemplate() {
+        const s = CLOSED_HEAD_MOTION, A = CLOSED_HEAD_AMPLITUDE;
+        return { name: 'head', delay: [0, 500], dt: [ [3000, 6000] ], vs: {
+          bodyRotateX: [[0, A.x * s]], bodyRotateY: [[-A.y * s, A.y * s]], bodyRotateZ: [[-A.z * s, A.z * s]] } };
+      }
+
+      // mode: 'normal' (mood's idle head anim), 'calm' (eyes-closed drift) or 'none'
+      function setHeadAnim(mode) {
+        if (mode === headAnimMode) return;
+        const q = head.animQueue;
+        for (let i = q.length - 1; i >= 0; i--) {
+          if (q[i].template.name === 'head') q.splice(i, 1);
+        }
+        if (mode === 'normal') q.push(head.animFactory(NORMAL_HEAD_TEMPLATE, -1));
+        if (mode === 'calm')   q.push(head.animFactory(calmHeadTemplate(), -1));
+        headAnimMode = mode;
+      }
+
+      function isHeld(ch) {
+        const m = head.mtAvatar[ch];
+        return m.fixed !== null || m.realtime !== null;
+      }
+
+      function easeInOutQuad(t) {
+        return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      }
+
+      let currentState = 'direct';
+      let transitionId = 0;
+
+      // Ease every affected channel from its current value to the destination over TRANSITION_MS
+      // (mtAvatar.realtime = exact per-frame value), then lock it with setFixedValue (beats all idle
+      // anims, including random blinks) or release it back to the idle system.
+      async function transitionTo(name) {
+        const id = ++transitionId;
+        const duration = TRANSITION_MS;
+        const targets = STATES[name].targets();
+        currentState = name;
+        updateStateUI(name);
+
+        const plan = Object.keys(FREE_VALUE)
+          .filter(ch => ch in targets || isHeld(ch))
+          .map(ch => {
+            const m = head.mtAvatar[ch];
+            const from = m.value;
+            const to = (ch in targets) ? targets[ch] : FREE_VALUE[ch];
+            m.realtime = from;            // take over at the current value, then drop fixed: no jump
+            head.setFixedValue(ch, null);
+            return { ch, from, to };
+          });
+
+        // Eyes-closed: stop the idle head anim and ease the head to rest within this same transition,
+        // then start the calm drift at the end. Any other state: the normal idle head anim.
+        const calm = !!STATES[name].calmHead;
+        setHeadAnim(calm ? 'none' : 'normal');
+        for (const ch of BODY_CHANNELS) {
+          const m = head.mtAvatar[ch];
+          if (calm) {
+            plan.push({ ch, from: m.value, to: 0 });
+            m.realtime = m.value;
+          } else if (m.realtime !== null) { // left over from an interrupted eyes-closed transition
+            m.realtime = null;
+            m.needsUpdate = true;
+          }
+        }
+
+        log(`→ ${name} (${duration} ms): ` +
+            plan.map(p => `${p.ch} ${p.from.toFixed(2)}→${p.to.toFixed(2)}`).join(', '));
+
+        const t0 = performance.now();
+        await new Promise(resolve => {
+          function step(now) {
+            if (id !== transitionId) return resolve();
+            const t = Math.min((now - t0) / duration, 1);
+            const k = easeInOutQuad(t);
+            for (const p of plan) {
+              const m = head.mtAvatar[p.ch];
+              m.realtime = p.from + (p.to - p.from) * k;
+              m.needsUpdate = true;
+            }
+            if (t < 1) requestAnimationFrame(step); else resolve();
+          }
+          requestAnimationFrame(step);
+        });
+
+        // Superseded by a newer transition: it has already taken over these channels
+        if (id !== transitionId) return;
+
+        for (const p of plan) {
+          const m = head.mtAvatar[p.ch];
+          head.setFixedValue(p.ch, (p.ch in targets) ? p.to : null);
+          m.realtime = null;
+          m.needsUpdate = true;
+        }
+        if (calm) setHeadAnim('calm');
+
+        log(`${STATES[name].label} ${name === 'direct' ? 'restored' : 'locked'}.`);
+      }
+
+      // ============================================================
+      // Live parameter export — read back from the library's runtime objects, not from the
+      // constants above, so it shows what is actually in effect
+      // ============================================================
+      function liveParameters() {
+        const o = head.opt;
+        const eyesIdle = head.animTemplateEyes.idle.alt;
+        const moodAnim = n => head.mood.anims.find(a => a.name === n);
+        const held = {};
+        for (const ch of [...Object.keys(FREE_VALUE), ...BODY_CHANNELS]) {
+          const m = head.mtAvatar[ch];
+          if (m.fixed !== null || m.realtime !== null) held[ch] = { fixed: m.fixed, realtime: m.realtime, applied: m.applied };
+        }
+        const avatarOverrides = Object.fromEntries(Object.keys(BASELINE)
+          .filter(k => head.avatar.hasOwnProperty(k)).map(k => [k, head.avatar[k]]));
+        return {
+          exportedAt: new Date().toISOString(),
+          library: JSON.parse(document.querySelector('script[type=importmap]').textContent).imports,
+          libraryOptions: {
+            cameraView: head.viewName,
+            modelMovementFactor: o.modelMovementFactor,
+            avatarIdleEyeContact: o.avatarIdleEyeContact,
+            avatarIdleHeadMove: o.avatarIdleHeadMove,
+            avatarSpeakingEyeContact: o.avatarSpeakingEyeContact,
+            avatarSpeakingHeadMove: o.avatarSpeakingHeadMove
+          },
+          showAvatarOverrides: avatarOverrides, // expected: {} (all values come from the constructor)
+          effective: {
+            idleEyeContactProbability: eyesIdle[0].p(),        // the value the gaze cycle actually uses
+            idleHeadMoveInEyeTemplates: eyesIdle.map(a => a.vs.headMove[0]), // baked at construction
+            mood: head.moodName,
+            moodBaseline: head.mood.baseline,
+            pose: head.poseName,
+            idleEyesTemplate: eyesIdle.map(({ p, ...rest }) => rest),
+            moodAnims: Object.fromEntries(['pose', 'head', 'blink', 'breathing', 'mouth', 'misc']
+              .map(n => [n, moodAnim(n)]))
+          },
+          transition: { durationMs: TRANSITION_MS, easing: 'easeInOutQuad', method: 'mtAvatar.realtime per frame, then setFixedValue' },
+          stateTargets: Object.fromEntries(Object.keys(STATES).map(s => [s, STATES[s].targets()])),
+          releaseValues: FREE_VALUE,
+          eyesClosedHeadAnim: calmHeadTemplate(),
+          current: {
+            state: currentState,
+            headAnimMode,
+            queuedHeadAnim: head.animQueue.find(a => a.template.name === 'head')?.template,
+            headTurnAnimsQueued: head.animQueue.filter(a => a.template.name === 'headmove').length, // expected: 0
+            heldChannels: held
+          }
+        };
+      }
+
+      function exportLiveParameters() {
+        const data = liveParameters();
+        const text = JSON.stringify(data, null, 2);
+        console.log(text);
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+        a.download = `gaze-params-${data.current.state}-${data.exportedAt.replace(/[:.]/g, '-')}.json`;
+        a.click();
+        URL.revokeObjectURL(a.href);
+        log(`Exported live parameters (state: ${data.current.state}).`);
+      }
+      window.liveParameters = liveParameters;
+
+      // ============================================================
+      // UI
+      // ============================================================
+      function updateStateUI(name) {
+        stateLabel.textContent = STATES[name].label;
+        document.querySelectorAll('.btn-state').forEach(b => {
+          b.classList.toggle('active', b.dataset.state === name);
+        });
+      }
+      updateStateUI('direct');
+
+      document.querySelectorAll('.btn-state').forEach(b => {
+        b.addEventListener('click', () => transitionTo(b.dataset.state));
+      });
+      document.getElementById('btn-export').addEventListener('click', exportLiveParameters);
+
+      function wireSlider(id, initial, format, onChange) {
+        const input = document.getElementById(id);
+        const out = document.getElementById(id + '-val');
+        input.value = initial;
+        out.textContent = format(initial);
+        input.addEventListener('input', () => {
+          const v = parseFloat(input.value);
+          out.textContent = format(v);
+          onChange(v);
+        });
+      }
+      wireSlider('sl-transition', TRANSITION_MS,       v => v + ' ms',           v => TRANSITION_MS = v);
+      wireSlider('sl-headPitch',  DOWNCAST_HEAD_PITCH, v => v.toFixed(2) + ' rad', v => DOWNCAST_HEAD_PITCH = v);
+      wireSlider('sl-eyesDown',   DOWNCAST_EYES_DOWN,  v => v.toFixed(2),        v => DOWNCAST_EYES_DOWN = v);
+      wireSlider('sl-closed',     EYES_CLOSED_AMOUNT,  v => v.toFixed(2),        v => EYES_CLOSED_AMOUNT = v);
+      wireSlider('sl-lidLift',    EYES_CLOSED_LID_LIFT, v => v.toFixed(2),       v => EYES_CLOSED_LID_LIFT = v);
+      wireSlider('sl-closedHead', CLOSED_HEAD_MOTION,  v => v.toFixed(2) + '×',  v => CLOSED_HEAD_MOTION = v);
+
+      document.addEventListener("visibilitychange", function() {
+        if (document.visibilityState === "visible") head.start();
+        else head.stop();
+      });
+
+      log("Ready.");
+    });
+  </script>
+</head>
+
+<body>
+  <div id="avatar"></div>
+  <div id="loading"></div>
+
+  <div id="panel">
+    <div id="state-bar">
+      <span id="state-label" class="state-label">...</span>
+      <button class="btn btn-state active" data-state="direct">Direct Gaze</button>
+      <button class="btn btn-state" data-state="downcast">Shift to Downcast</button>
+      <button class="btn btn-state" data-state="closed">Shift to Eyes-Closed</button>
+      <button id="btn-export" class="btn" style="margin-left:auto">Export live params</button>
+    </div>
+
+    <div class="slider-row">
+      <label>Transition duration (all states)</label>
+      <input id="sl-transition" type="range" min="200" max="4000" step="100">
+      <span id="sl-transition-val" class="val"></span>
+    </div>
+    <div class="slider-row">
+      <label>Downcast: head pitch</label>
+      <input id="sl-headPitch" type="range" min="0.05" max="0.50" step="0.01">
+      <span id="sl-headPitch-val" class="val"></span>
+    </div>
+    <div class="slider-row">
+      <label>Downcast: eyes down</label>
+      <input id="sl-eyesDown" type="range" min="0" max="0.60" step="0.01">
+      <span id="sl-eyesDown-val" class="val"></span>
+    </div>
+    <div class="slider-row">
+      <label>Eyes-closed: upper lid (blink)</label>
+      <input id="sl-closed" type="range" min="0.50" max="1.00" step="0.01">
+      <span id="sl-closed-val" class="val"></span>
+    </div>
+    <div class="slider-row">
+      <label>Eyes-closed: lower-lid lift (seal)</label>
+      <input id="sl-lidLift" type="range" min="0" max="0.70" step="0.01">
+      <span id="sl-lidLift-val" class="val"></span>
+    </div>
+    <div class="slider-row">
+      <label>Eyes-closed: head motion</label>
+      <input id="sl-closedHead" type="range" min="0" max="3" step="0.05">
+      <span id="sl-closedHead-val" class="val"></span>
+    </div>
+
+    <div id="log"></div>
+  </div>
+</body>
+
+</html>
