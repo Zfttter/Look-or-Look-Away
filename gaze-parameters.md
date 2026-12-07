@@ -34,8 +34,9 @@
 | `avatarIdleEyeContact` | **0.90** | 每轮注视以看镜头结束的概率；0.10 的轮次视线移开（只动眼睛） |
 | `avatarIdleHeadMove` | **0** | 库的主动转头动作（转向镜头、跟随视线转头）完全关闭，三状态都不出现 |
 | `modelMovementFactor` | 0.13 | 限制全身姿势变化幅度；姿势已锁定，实际基本不起作用 |
-| `avatarSpeakingEyeContact` | 0.80 | 说话时才用；不说话，不起作用 |
-| `avatarSpeakingHeadMove` | 0.20 | 说话时才用；不说话，不起作用 |
+| `avatarSpeakingEyeContact` | 0.80 | 她说出问题时（三组都在直视状态下说），每轮注视以看镜头结束的概率 |
+| `avatarSpeakingHeadMove` | **0**（原 0.20，2026-12-07 改） | 说话时也不出现库的主动转头。原因：转头动画一次持续 4–8 s、头部俯仰 ±0.2 rad；若在问题 C 说完前触发，会延续到操纵开始后，三组之间随机不一致 |
+| `lipsyncLang` / `lipsyncModules` | `'en'` / `['en']` | 英文口型规则（库默认是芬兰语） |
 
 **注意：** 这些参数必须传给构造函数。传给 `showAvatar()` 时，头部转动相关的值不会生效（库在构造时就把它们写死进动画模板了）。
 
@@ -55,6 +56,15 @@
 | 嘴部小动作 | 每 1–5 s：`mouthRollLower/Upper`、`mouthStretchLeft/Right`、`mouthPucker` 各 0–0.3 |
 | 眉眼小动作 | 每 0.1–5 s：`browInnerUp`、`browOuterUpLeft/Right` 各 0–0.3；`eyeSquintLeft/Right` 0–0.3（闭眼状态下改为锁定，见 §3） |
 | 表情基线漂移 | 每帧随机挑 1 个 morph（嘴 / 鼻 / 眉 / 脸颊，共 20 个），基线在 0–0.2 间漂移 |
+
+### 1.4 说话（问题语音）【设/库】
+
+- 方法：`speakAudio(音频, 词时间)`，选项 `isRaw: true`。这样会跳过库在说话时附带的动作：手势（`speakWithHands`）、看镜头（`lookAtCamera`）、句末 300 ms 停顿。
+- 说话期间库自动做的【库】：
+  - 口型（由词时间推出 viseme）
+  - 头部换用 `head` 动画的 speaking 版本：俯仰 −0.05 ~ 0.15、左右 ±0.10、侧倾 ±0.10 rad，每 0–1 s 换目标。说话时库把幅度缩为 1/4
+  - 随音量的轻微点头
+- 三组的问题都在直视状态下说出：C 的转变在 C 说完时开始，D 先转回直视再说。所以说话期间的行为三组相同。
 
 ---
 

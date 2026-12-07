@@ -110,7 +110,7 @@
         avatarIdleHeadMove:       0,    // 0 = the library never queues its 'headmove' head turns (toward the
                                         // camera, or toward an averted gaze), in any state
         avatarSpeakingEyeContact: 0.80, // unused (no speech)
-        avatarSpeakingHeadMove:   0.20  // unused (no speech)
+        avatarSpeakingHeadMove:   0     // unused here (no speech); 0 to match js/listener.js
       });
       const BASELINE_POSE = 'straight'; // symmetric, arms relaxed; random side/hip(hands-on-hips)/wide disabled
       // Idle head yaw (bodyRotateY) range for direct gaze and downcast; library default ±0.30 rad (±17°).

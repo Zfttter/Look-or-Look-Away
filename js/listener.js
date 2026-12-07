@@ -12,9 +12,17 @@ export const BASELINE = Object.freeze({
   modelMovementFactor:      0.13, // restrains full-body pose changes (pose is locked anyway)
   avatarIdleEyeContact:     0.90, // P(each idle gaze cycle ends in eye contact); 0.10 = eyes look away
   avatarIdleHeadMove:       0,    // library 'headmove' head turns never happen, in any state
-  avatarSpeakingEyeContact: 0.80, // unused (no speech)
-  avatarSpeakingHeadMove:   0.20  // unused (no speech)
+  avatarSpeakingEyeContact: 0.80, // while she asks a question: P(gaze cycle ends in eye contact)
+  avatarSpeakingHeadMove:   0     // was 0.20 while she never spoke; 0 = no 'headmove' head turns while
+                                  // speaking either (one started at the end of C would run 4-8 s into the
+                                  // manipulation and rotate the head ±0.2 rad)
 });
+
+// Speech: pre-rendered audio + word timings (audio/manifest.json), English lip-sync rules.
+// isRaw: true skips the library's speech extras (hand gestures via speakWithHands, lookAtCamera,
+// 300 ms trailing break), which would otherwise bring back the gestures we disabled.
+const SPEECH_OPTIONS = Object.freeze({ lipsyncModules: ['en'], lipsyncLang: 'en' });
+const SPEAK_OPTIONS = Object.freeze({ lipsyncLang: 'en', isRaw: true });
 export const BASELINE_POSE = 'straight'; // random side / hip (hands-on-hips) / wide poses disabled
 export const IDLE_HEAD_YAW = 0.09;       // ±rad bodyRotateY for direct + downcast (library default ±0.30)
 
@@ -53,7 +61,7 @@ function easeInOutQuad(t) {
 }
 
 export async function createListener(nodeAvatar, { avatarUrl = './avatars/brunette.glb', onProgress = null } = {}) {
-  const head = new TalkingHead(nodeAvatar, { cameraView: 'upper', ...BASELINE });
+  const head = new TalkingHead(nodeAvatar, { cameraView: 'upper', ...SPEECH_OPTIONS, ...BASELINE });
 
   // QUIET-LISTENER mood: built-in 'neutral' with the pose limited to BASELINE_POSE and head yaw narrowed
   head.animMoods['quiet'] = {
@@ -169,6 +177,24 @@ export async function createListener(nodeAvatar, { avatarUrl = './avatars/brunet
     return { from, to: name, startedAt, endedAt, superseded: false };
   }
 
+  // Say one pre-rendered prompt ({ buffer: AudioBuffer, words, wtimes, wdurations }) with lip-sync.
+  // Resolves when the audio has finished (library leaves the speaking state). performance.now() ms.
+  function speak(prompt) {
+    return new Promise(resolve => {
+      if (head.isSpeaking) head.stopSpeaking();
+      const startedAt = performance.now();
+      head.speakAudio({
+        audio: prompt.buffer,
+        words: [...prompt.words], wtimes: [...prompt.wtimes], wdurations: [...prompt.wdurations]
+      }, { ...SPEAK_OPTIONS });
+      const poll = () => {
+        if (head.isSpeaking) requestAnimationFrame(poll);
+        else resolve({ startedAt, endedAt: performance.now() });
+      };
+      requestAnimationFrame(poll);
+    });
+  }
+
   // Read back from the library's runtime objects (not from the constants) to show what is in effect
   function liveParameters() {
     const o = head.opt;
@@ -184,13 +210,18 @@ export async function createListener(nodeAvatar, { avatarUrl = './avatars/brunet
         cameraView: head.viewName,
         modelMovementFactor: o.modelMovementFactor,
         avatarIdleEyeContact: o.avatarIdleEyeContact,
-        avatarIdleHeadMove: o.avatarIdleHeadMove
+        avatarIdleHeadMove: o.avatarIdleHeadMove,
+        avatarSpeakingEyeContact: o.avatarSpeakingEyeContact,
+        avatarSpeakingHeadMove: o.avatarSpeakingHeadMove,
+        lipsyncLang: o.lipsyncLang
       },
       showAvatarOverrides: Object.fromEntries(Object.keys(BASELINE)
         .filter(k => head.avatar.hasOwnProperty(k)).map(k => [k, head.avatar[k]])),
       effective: {
         idleEyeContactProbability: eyesIdle[0].p(),
         idleHeadMoveInEyeTemplates: eyesIdle.map(a => a.vs.headMove[0]),
+        speakingEyeContactProbability: head.animTemplateEyes.speaking.alt[0].p(),
+        speakingHeadMoveInEyeTemplates: head.animTemplateEyes.speaking.alt.map(a => a.vs.headMove.find(v => v !== null)),
         mood: head.moodName,
         pose: head.poseName,
         headYaw: moodAnim('head').idle.vs.bodyRotateY
@@ -209,7 +240,8 @@ export async function createListener(nodeAvatar, { avatarUrl = './avatars/brunet
   return {
     head,
     transitionTo,
-    setDirectGaze:     () => transitionTo('direct'),
+    speak,
+    setDirectGaze:    () => transitionTo('direct'),
     shiftToDowncast:   () => transitionTo('downcast'),
     shiftToEyesClosed: () => transitionTo('eyes-closed'),
     get state() { return currentState; },
