@@ -1,5 +1,5 @@
 import { createListener } from './listener.js';
-import { GROUPS, DIALOGUE, INSTRUCTIONS, ANSWER_REVIEW, FHS, MANIPULATION_CHECK, TOPIC_CHECK,
+import { GROUPS, DIALOGUE, INSTRUCTIONS, UI_TEXT, FHS, MANIPULATION_CHECK, TOPIC_CHECK, DEMOGRAPHICS,
          distinctivenessItems, materialsHash } from './script.js';
 import { assignGroup, resetAssignment } from './assignment.js';
 import { loadPrompts } from './prompts.js';
@@ -15,28 +15,10 @@ if (GROUP_OVERRIDE !== null && !GROUPS.includes(GROUP_OVERRIDE)) {
   throw new Error(`?group must be one of ${GROUPS.join(', ')}`);
 }
 
-// Recording keeps running this long after Next is clicked, so a last word is not cut off (all steps)
+// Recording keeps running this long after Send is clicked, so a last word is not cut off (all steps)
 const RECORDING_TAIL_MS = 400;
 // Microphone check: Continue unlocks once the input level has reached this (0..1)
 const MIC_CHECK_LEVEL = 0.05;
-
-// Placeholder / draft screens (identical for all groups)
-const PLACEHOLDER = {
-  consent: "[Placeholder: informed consent information.]",
-  consentAgree: "I have read the information above and agree to take part.",
-  mic: "This study records your spoken answers. When you click the button below, your browser will ask for permission to use your microphone. Please choose \"Allow\".",
-  micCheck: "Microphone connected. Please say a few words to check that it is working — the bar below should move. Then click Continue.",
-  micErrors: {
-    denied: "Microphone access was blocked. This study cannot continue without a microphone. To allow it, click the icon at the left of the address bar, set Microphone to \"Allow\", and then reload this page.",
-    'no-device': "No microphone was found. Please connect a microphone and click Try again.",
-    busy: "Your microphone is being used by another application. Please close that application and click Try again.",
-    insecure: "This page must be opened over a secure (https) connection to use the microphone.",
-    unsupported: "This browser cannot record audio. Please use the latest version of Google Chrome.",
-    other: "The microphone could not be started. Please click Try again."
-  },
-  familiarization: "[Placeholder: interface familiarization. The listener will ask you questions out loud. When she has finished asking and the red \"Recording\" sign appears, please answer aloud, then click \"Done answering\". You will then see an automatic transcript of your answer, which you can correct if you wish.]",
-  end: "[Placeholder: end of study / debriefing.]"
-};
 
 // ---- session data (in memory; database later) ----
 const session = {
@@ -44,15 +26,17 @@ const session = {
   startedAt: new Date().toISOString(),
   materialsHash: null,
   audio: null,          // question audio: engine, voice, file hashes
+  consent: null,
   microphone: null,     // permission result, device settings, transcription availability
   assignment: null,
   group: null,
   timeline: [],         // { event, t: performance.now() ms, at: ISO time, ... }
   dialogue: [],         // one record per dialogue step
   gazeTransitions: [],
-  recordings: {},       // stepId -> audio metadata (the audio itself: recordingBlobs)
-  transcripts: {},      // stepId -> Web Speech transcript (draft)
+  recordings: {},       // stepId -> metadata of the submitted recording (audio itself: recordingBlobs)
+  transcripts: {},      // stepId -> raw automatic transcript of the submitted recording (never edited)
   questionnaire: {},
+  demographics: null,
   completedAt: null
 };
 const recordingBlobs = {}; // stepId -> Blob (raw answer audio)
@@ -70,10 +54,23 @@ document.addEventListener('visibilitychange', () => mark(document.visibilityStat
 
 // ---- DOM helpers ----
 const $ = (id) => document.getElementById(id);
-const esc = (s) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const nextPaint = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
 const clicked = (el) => new Promise(r => el.addEventListener('click', r, { once: true }));
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const now = () => Math.round(performance.now());
+
+// Resolves with the key of whichever button is clicked first; removes all the listeners
+function choose(buttons) {
+  return new Promise(resolve => {
+    const hs = [];
+    for (const [key, el] of Object.entries(buttons)) {
+      const h = () => { hs.forEach(([e, f]) => e.removeEventListener('click', f)); resolve(key); };
+      el.addEventListener('click', h);
+      hs.push([el, h]);
+    }
+  });
+}
 
 function showScreen(id) { // 'stage' or one of the overlay screens
   document.querySelectorAll('.overlay').forEach(s => { s.hidden = (s.id !== id); });
@@ -84,24 +81,24 @@ let prompts = null;
 let mic = null;
 let currentStep = '-';
 let stageCRecord = null;
-let activity = '-';        // speaking / recording / ...
-let liveTranscript = '';
+let activity = '-';
 
 function updateDebug() {
   if (!DEBUG) return;
   const c = stageCRecord;
-  $('debug').textContent = [
+  const lines = [
     `group: ${session.group ?? '-'}  (${session.assignment?.method ?? '-'})`,
     `step: ${currentStep}   gaze: ${listener?.state ?? '-'}   ${activity}`,
-    c?.gaze ? `C: speech end→transition start ${c.gaze.startedAt - c.speech.endedAt} ms, duration ${c.gaze.durationMs} ms` : 'C: -',
-    `transcript: ${liveTranscript.slice(-70) || '-'}`
-  ].join('\n');
+    c?.gaze ? `C: speech end→shift ${c.gaze.startedAt - c.speech.endedAt} ms, ${c.gaze.durationMs} ms` : 'C: -'
+  ];
+  if (c?.gazeReturn) lines.push(`C: Send→return ${c.gazeReturn.startedAt - c.sentAt} ms; posture held ${c.postureHeldMs} ms`);
+  $('debug').textContent = lines.join('\n');
 }
 
 // ---- avatar + question audio: start loading immediately, behind the consent screen ----
 const assetsReady = createListener($('avatar'), {
   onProgress: (ev) => {
-    if (ev.lengthComputable) $('consent-status').textContent = `Loading ${Math.round(ev.loaded / ev.total * 100)}%`;
+    if (ev.lengthComputable) $('consent-status').textContent = `${UI_TEXT.consent.loading} ${Math.round(ev.loaded / ev.total * 100)}%`;
   }
 }).then(async (l) => {
   listener = l;
@@ -111,10 +108,48 @@ const assetsReady = createListener($('avatar'), {
   session.audio = loaded.info;
 });
 
+// ---- consent ----
+async function consentScreen() {
+  currentStep = 'consent';
+  const C = UI_TEXT.consent;
+  $('consent-heading').textContent = C.heading;
+  $('consent-body').innerHTML = C.body.map(p => `<p>${esc(p)}</p>`).join('');
+  $('consent-agree-label').textContent = C.agree;
+  $('consent-crisis-label').textContent = C.notInCrisis;
+  $('btn-consent').textContent = C.button;
+  $('consent-status').textContent = C.loading;
+  showScreen('screen-consent');
+
+  let loaded = false;
+  const refresh = () => {
+    $('btn-consent').disabled = !($('consent-agree').checked && $('consent-crisis').checked && loaded);
+  };
+  $('consent-agree').addEventListener('change', refresh);
+  $('consent-crisis').addEventListener('change', refresh);
+  assetsReady.then(() => {
+    loaded = true;
+    $('consent-status').textContent = '';
+    refresh();
+    updateDebug();
+  }).catch(err => {
+    console.error(err);
+    $('consent-status').textContent = `Error: ${err.message || err}`;
+  });
+  // resume audio inside the click itself (browsers only allow audio after a user action)
+  $('btn-consent').addEventListener('click', () => listener?.head.audioCtx.resume(), { once: true });
+  await clicked($('btn-consent'));
+  session.consent = { agreed: true, notInCrisisConfirmed: true, at: new Date().toISOString() };
+  mark('consent_given');
+}
+
 // ---- microphone ----
 async function microphoneScreen() {
   currentStep = 'microphone';
-  $('mic-text').textContent = PLACEHOLDER.mic;
+  const M = UI_TEXT.mic;
+  $('mic-heading').textContent = M.heading;
+  $('mic-text').textContent = M.intro;
+  $('btn-mic-allow').textContent = M.allowButton;
+  $('btn-mic-continue').textContent = M.continueButton;
   showScreen('screen-mic');
   const allow = $('btn-mic-allow');
   for (;;) {
@@ -126,8 +161,8 @@ async function microphoneScreen() {
       break;
     } catch (err) {
       mark('microphone_failed', { reason: err.reason, message: err.message });
-      $('mic-error').textContent = PLACEHOLDER.micErrors[err.reason] || PLACEHOLDER.micErrors.other;
-      allow.textContent = 'Try again';
+      $('mic-error').textContent = M.errors[err.reason] || M.errors.other;
+      allow.textContent = M.retryButton;
       allow.disabled = false;
     }
   }
@@ -139,8 +174,8 @@ async function microphoneScreen() {
   };
   mark('microphone_granted');
 
-  allow.hidden = true;
-  $('mic-text').textContent = PLACEHOLDER.micCheck;
+  allow.parentElement.hidden = true;
+  $('mic-text').textContent = M.check;
   $('mic-check').hidden = false;
   const btn = $('btn-mic-continue');
   let peak = 0;
@@ -161,82 +196,95 @@ function stopMicrophone() {
 }
 
 // ---- dialogue ----
-async function gazeTo(state, rec) {
+async function gazeTo(state, rec, key = 'gaze') {
   const r = await listener.transitionTo(state);
-  rec.gaze = {
+  rec[key] = {
     from: r.from, to: r.to, superseded: r.superseded,
     startedAt: Math.round(r.startedAt), endedAt: Math.round(r.endedAt),
     durationMs: Math.round(r.endedAt - r.startedAt),
     heldAfter: listener.liveParameters().current // read back from the library: posture actually in effect
   };
-  session.gazeTransitions.push({ step: rec.id, ...rec.gaze });
+  session.gazeTransitions.push({ step: rec.id, kind: key, ...rec[key] });
   if (rec.id === 'C') stageCRecord = rec;
   mark('gaze_transition_end', { step: rec.id, to: state });
 }
 
-function setRecordingIndicator(on) {
-  $('rec-indicator').hidden = !on;
-}
+// Recognizers of earlier answers still finalizing in the background (never run two at once)
+const pendingTranscripts = [];
 
-// After a spoken answer: show the automatic transcript; correcting / adding text is optional and
-// the transcript stays the default (Next is available immediately, nothing has to be typed).
-async function reviewAnswer(transcript) {
-  const tr = $('review-transcript');
-  const wrap = $('review-edit-wrap');
-  const edit = $('review-edit');
-  const editBtn = $('btn-edit');
-  const btn = $('btn-next');
-  const original = (transcript.text || '').trim();
+// Spoken answer with Send / Re-record. No timer, no limit, no live transcript on screen.
+// A re-recorded attempt is discarded (audio + transcript); only its timing is kept.
+async function recordAnswer(step, rec) {
+  const send = $('btn-send');
+  const rerecord = $('btn-rerecord');
+  rec.discardedAttempts = [];
 
-  tr.className = original ? '' : 'empty';
-  tr.textContent = original || ANSWER_REVIEW.empty;
-  edit.value = original;
-  wrap.hidden = true;
-  editBtn.hidden = false;
-  let editOpenedAt = null;
-  editBtn.onclick = () => {
-    editBtn.hidden = true;
-    wrap.hidden = false;
-    editOpenedAt = Math.round(performance.now());
-    edit.focus();
-  };
-  const shownAt = Math.round(performance.now());
-  btn.textContent = ANSWER_REVIEW.nextButton;
-  btn.disabled = false;
-  await clicked(btn);
-  btn.disabled = true;
-  editBtn.onclick = null;
+  for (let attempt = 1; ; attempt++) {
+    await Promise.all(pendingTranscripts);
+    const answer = startAnswer(mic.stream, { stepId: step.id });
+    if (attempt === 1) rec.recordingStartedAt = Math.round(answer.startedAt);
+    activity = `listening (attempt ${attempt})`;
+    send.disabled = true;
+    rerecord.disabled = true;
+    $('answer').hidden = false;
+    mark('recording_start', { step: step.id, attempt });
 
-  const finalText = edit.value.trim();
-  const changed = editOpenedAt !== null && finalText !== original;
-  return {
-    shownAt, submittedAt: Math.round(performance.now()),
-    editOpened: editOpenedAt !== null, editOpenedAt,
-    changed,
-    revisedText: changed ? finalText : null // null = participant kept the automatic transcript
-  };
+    // C: shift to the assigned posture as soon as she has finished asking (first attempt only)
+    if (attempt === 1 && step.afterSpeech) await step.afterSpeech(rec);
+
+    send.disabled = false;
+    rerecord.disabled = false;
+    const choice = await choose({ send, rerecord });
+    send.disabled = true;
+    rerecord.disabled = true;
+
+    if (choice === 'rerecord') {
+      const { audioDone, transcriptDone } = answer.stop({ discard: true });
+      const a = await audioDone;
+      await transcriptDone;
+      rec.discardedAttempts.push({ attempt, startedAt: a.meta.startedAt, stoppedAt: a.meta.stoppedAt, durationMs: a.meta.durationMs });
+      mark('rerecord', { step: step.id, attempt });
+      continue;
+    }
+
+    // Send
+    rec.sentAt = mark('answer_sent', { step: step.id, attempt }).t;
+    rec.attempts = attempt;
+    const after = step.afterSend ? step.afterSend(rec) : null; // C: back to direct gaze immediately
+    await sleep(RECORDING_TAIL_MS);
+    $('answer').hidden = true;
+    activity = '-';
+    const { audioDone, transcriptDone } = answer.stop();
+    const a = await audioDone;
+    recordingBlobs[step.id] = a.blob;
+    session.recordings[step.id] = { ...a.meta, attempt };
+    rec.recording = { attempt, durationMs: a.meta.durationMs, sizeBytes: a.meta.sizeBytes };
+    mark('recording_stop', { step: step.id, attempt, durationMs: a.meta.durationMs });
+    pendingTranscripts.push(transcriptDone.then(t => {
+      session.transcripts[step.id] = { attempt, ...t };
+      mark('transcript_final', { step: step.id, words: t.text ? t.text.split(/\s+/).length : 0 });
+    }));
+    if (after) await after;
+    return;
+  }
 }
 
 // Step sequence:
-//   before (optional, awaited) -> text shown -> she says the question (prompt) ->
-//   [record steps] recording starts + afterSpeech (optional) -> "Done answering" enabled once afterSpeech is
-//   done -> click -> recording continues RECORDING_TAIL_MS, then stops -> transcript shown for optional
-//   correction -> Next -> next step.
+//   text shown -> she says the question -> [record steps] spoken answer (Send / Re-record) ->
+//   [other steps] Continue button -> next step.
 async function dialogueStep(step) {
   currentStep = step.id;
   const rec = { id: step.id };
-  const btn = $('btn-next');
-  btn.disabled = true;
-  btn.textContent = ANSWER_REVIEW.nextButton;
-  setRecordingIndicator(false);
-  $('review').hidden = true;
+  const next = $('btn-next');
+  next.hidden = true;
+  $('answer').hidden = true;
   $('instructions').hidden = true;
   $('line').textContent = '';
 
-  if (step.before) await step.before(rec);
-
   if (step.instructions) {
-    $('instructions').innerHTML = step.instructions.map(p => `<p>${esc(p)}</p>`).join('');
+    $('instr-heading').textContent = step.instructions.heading;
+    $('instr-body').textContent = step.instructions.body;
+    $('instr-encouragement').textContent = step.instructions.encouragement;
     $('instructions').hidden = false;
   } else {
     $('line').textContent = step.text;
@@ -256,57 +304,14 @@ async function dialogueStep(step) {
     mark('speech_end', { step: step.id });
   }
 
-  let answer = null;
   if (step.record) {
-    liveTranscript = '';
-    answer = startAnswer(mic.stream, {
-      stepId: step.id,
-      onTranscript: (t) => { liveTranscript = [...t.segments.map(s => s.text), t.interim].join(' '); updateDebug(); }
-    });
-    rec.recordingStartedAt = Math.round(answer.startedAt);
-    activity = '● recording';
-    btn.textContent = ANSWER_REVIEW.doneButton;
-    setRecordingIndicator(true);
-    mark('recording_start', { step: step.id });
-  }
-
-  if (step.afterSpeech) await step.afterSpeech(rec);
-
-  btn.disabled = false;
-  await clicked(btn);
-  btn.disabled = true;
-
-  if (answer) {
-    rec.answerDoneAt = mark('answer_done', { step: step.id }).t;
-    await sleep(RECORDING_TAIL_MS);
-    setRecordingIndicator(false);
-    activity = 'transcribing';
-    const { audioDone, transcriptDone } = answer.stop();
-
-    $('review-heading').textContent = ANSWER_REVIEW.heading;
-    $('review-transcript').className = 'pending';
-    $('review-transcript').textContent = ANSWER_REVIEW.transcribing;
-    $('btn-edit').textContent = ANSWER_REVIEW.editButton;
-    $('btn-edit').hidden = true;
-    $('review-edit-hint').textContent = ANSWER_REVIEW.editHint;
-    $('review-edit-wrap').hidden = true;
-    $('review').hidden = false;
-
-    const a = await audioDone;
-    recordingBlobs[step.id] = a.blob;
-    session.recordings[step.id] = a.meta;
-    rec.recording = { durationMs: a.meta.durationMs, sizeBytes: a.meta.sizeBytes };
-    mark('recording_stop', { step: step.id, durationMs: a.meta.durationMs });
-
-    const t = await transcriptDone;
-    session.transcripts[step.id] = t;
-    mark('transcript_final', { step: step.id, words: t.text ? t.text.split(/\s+/).length : 0 });
-
-    activity = 'review';
-    const review = await reviewAnswer(t);
-    t.participantRevision = review;  // kept separate: the automatic transcript itself is never overwritten
-    rec.review = review;
-    activity = '-';
+    await recordAnswer(step, rec);
+  } else {
+    next.textContent = step.button || UI_TEXT.continueButton;
+    next.disabled = false;
+    next.hidden = false;
+    await clicked(next);
+    next.hidden = true;
   }
   rec.advancedAt = mark('advanced', { step: step.id }).t;
   session.dialogue.push(rec);
@@ -316,11 +321,18 @@ const DIALOGUE_STEPS = [
   { id: 'A1', text: DIALOGUE.A1, prompt: 'A1', record: true },
   { id: 'A2', text: DIALOGUE.A2, prompt: 'A2', record: true },
   { id: 'B',  text: DIALOGUE.B,  prompt: 'B',  record: true },
-  // Core manipulation: as soon as she has finished asking C (before the participant answers), shift to
-  // the assigned posture (direct = no change, same 1500 ms) and hold it until the end of Stage C.
-  { id: 'C',  text: DIALOGUE.C,  prompt: 'C',  record: true, afterSpeech: (rec) => gazeTo(session.group, rec) },
-  // Back to direct gaze first (1500 ms, all groups), then she asks D
-  { id: 'D',  text: DIALOGUE.D,  prompt: 'D',  record: true, before: (rec) => { $('line').textContent = ''; return gazeTo('direct', rec); } },
+  // Core manipulation: as soon as she has finished asking C (before the participant answers), shift to the
+  // assigned posture (direct = no change, same 1500 ms). When the participant clicks Send, go straight back
+  // to direct gaze (1500 ms, all groups): time in the posture depends only on how long the answer takes.
+  { id: 'C',  text: DIALOGUE.C,  prompt: 'C',  record: true,
+    afterSpeech: (rec) => gazeTo(session.group, rec, 'gaze'),
+    afterSend: async (rec) => {
+      await gazeTo('direct', rec, 'gazeReturn');
+      rec.postureHeldMs = rec.gazeReturn.startedAt - rec.gaze.endedAt; // fully in the posture
+      rec.postureExposureMs = rec.gazeReturn.startedAt - rec.gaze.startedAt; // shift start -> return start
+      updateDebug();
+    } },
+  { id: 'D',  text: DIALOGUE.D,  prompt: 'D',  record: true },
   { id: 'closing', text: DIALOGUE.closing, prompt: 'closing' }
 ];
 
@@ -331,7 +343,7 @@ function scaleHeader(scale) {
     const label = scale.labels ? scale.labels[v - 1] : (scale.anchors?.[v] ?? '');
     cells.push(`<th><span class="num">${v}</span>${label ? `<span class="anchor">${esc(label)}</span>` : ''}</th>`);
   }
-  return `<tr><th></th>${cells.join('')}</tr>`;
+  return `<thead><tr><th></th>${cells.join('')}</tr></thead>`;
 }
 
 // rows: [{ id, label }]. Resolves with { shownAt, submittedAt, raw: { id: value } }.
@@ -340,21 +352,22 @@ async function likertPage({ prompt, rows, scale }) {
   const btn = $('btn-q-next');
   $('q-prompt').textContent = prompt || '';
   $('q-prompt').hidden = !prompt;
-  form.innerHTML = `<table class="likert">${scaleHeader(scale)}${rows.map(r => `
+  btn.textContent = UI_TEXT.nextButton;
+  form.innerHTML = `<table class="likert">${scaleHeader(scale)}<tbody>${rows.map(r => `
     <tr><td class="item">${esc(r.label)}</td>${Array.from({ length: scale.points }, (_, i) =>
       `<td><input type="radio" name="${r.id}" value="${i + 1}" aria-label="${i + 1}"></td>`).join('')}</tr>`).join('')}
-  </table>`;
+  </tbody></table>`;
   btn.disabled = true;
   form.onchange = () => {
     btn.disabled = !rows.every(r => form.querySelector(`input[name="${r.id}"]:checked`));
   };
   showScreen('screen-questionnaire');
-  window.scrollTo(0, 0);
+  $('screen-questionnaire').scrollTo(0, 0);
   updateDebug();
-  const shownAt = Math.round(performance.now());
+  const shownAt = now();
   await clicked(btn);
   const raw = Object.fromEntries(rows.map(r => [r.id, Number(form.querySelector(`input[name="${r.id}"]:checked`).value)]));
-  return { shownAt, submittedAt: Math.round(performance.now()), raw };
+  return { shownAt, submittedAt: now(), raw };
 }
 
 function scored(items, raw, points) {
@@ -409,6 +422,64 @@ async function runQuestionnaire() {
   mark('topic_check_submitted');
 }
 
+// ---- demographics ----
+async function demographicsPage() {
+  currentStep = 'demographics';
+  const D = DEMOGRAPHICS;
+  const form = $('demo-form');
+  const btn = $('btn-demo-next');
+  $('demo-heading').textContent = D.heading;
+  $('demo-prompt').textContent = D.prompt;
+  btn.textContent = UI_TEXT.continueButton;
+  form.innerHTML = D.items.map(it => {
+    if (it.type === 'choice') {
+      return `<div class="field"><span class="q">${esc(it.label)}</span><div class="options">${it.options.map(o => `
+        <label><input type="radio" name="${it.id}" value="${esc(o)}"> ${esc(o)}</label>`).join('')}
+        ${it.selfDescribe ? `<input type="text" name="${it.id}_self" aria-label="${esc(it.selfDescribe)}" placeholder="${esc(it.selfDescribePlaceholder)}" autocomplete="off" hidden>` : ''}
+        </div></div>`;
+    }
+    return `<div class="field"><label class="q" for="demo-${it.id}">${esc(it.label)}</label>
+      <input id="demo-${it.id}" type="${it.type}" name="${it.id}" ${it.type === 'number' ? `min="${it.min}" max="${it.max}" step="1" inputmode="numeric"` : 'autocomplete="off"'}></div>`;
+  }).join('');
+
+  const value = (it) => {
+    if (it.type === 'choice') {
+      const v = form.querySelector(`input[name="${it.id}"]:checked`)?.value ?? null;
+      if (v && it.selfDescribe && v === it.selfDescribe) {
+        const s = form.querySelector(`input[name="${it.id}_self"]`).value.trim();
+        return s ? `${v}: ${s}` : null;
+      }
+      return v;
+    }
+    const v = form.querySelector(`input[name="${it.id}"]`).value.trim();
+    if (it.type === 'number') {
+      const n = Number(v);
+      return v !== '' && Number.isInteger(n) && n >= it.min && n <= it.max ? n : null;
+    }
+    return v || null;
+  };
+  const refresh = () => {
+    for (const it of D.items.filter(i => i.selfDescribe)) {
+      const chosen = form.querySelector(`input[name="${it.id}"]:checked`)?.value;
+      form.querySelector(`input[name="${it.id}_self"]`).hidden = chosen !== it.selfDescribe;
+    }
+    btn.disabled = !D.items.every(it => value(it) !== null);
+  };
+  form.oninput = refresh;
+  form.onchange = refresh;
+  btn.disabled = true;
+  showScreen('screen-demographics');
+  $('screen-demographics').scrollTo(0, 0);
+  updateDebug();
+  const shownAt = now();
+  await clicked(btn);
+  session.demographics = {
+    shownAt, submittedAt: now(),
+    ...Object.fromEntries(D.items.map(it => [it.id, value(it)]))
+  };
+  mark('demographics_submitted');
+}
+
 // ---- end page (testing view: recordings + transcripts + session JSON) ----
 const EXT = { 'audio/webm': 'webm', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg' };
 
@@ -419,14 +490,14 @@ function renderTestingOutput() {
     const url = URL.createObjectURL(blob);
     const ext = EXT[blob.type.split(';')[0]] || 'audio';
     const t = session.transcripts[id];
+    const r = session.recordings[id];
     const div = document.createElement('div');
     div.className = 'recording';
-    div.innerHTML = `<h3>${esc(id)} <small>${(session.recordings[id].durationMs / 1000).toFixed(1)} s · ${Math.round(blob.size / 1024)} KB</small></h3>
+    div.innerHTML = `<h3>${esc(id)} <small>${(r.durationMs / 1000).toFixed(1)} s · ${Math.round(blob.size / 1024)} KB · attempt ${r.attempt}</small></h3>
       <audio controls src="${url}"></audio>
       <a download="${esc(session.sessionId)}_${esc(id)}.${ext}" href="${url}">Download audio</a>
-      <p class="transcript">${t?.text ? esc(t.text) : '<em>(no transcript)</em>'}</p>
-      ${t?.participantRevision?.changed ? `<p class="transcript"><strong>Participant's revision:</strong> ${esc(t.participantRevision.revisedText)}</p>` : ''}
-      ${t?.errors?.length ? `<p class="transcript-errors">recognition errors: ${esc(t.errors.map(e => e.error).join(', '))}</p>` : ''}`;
+      <p>${t?.text ? esc(t.text) : '<em>(no transcript)</em>'}</p>
+      ${t?.errors?.length ? `<p class="error">recognition errors: ${esc(t.errors.map(e => e.error).join(', '))}</p>` : ''}`;
     list.appendChild(div);
   }
   const json = JSON.stringify(session, null, 2);
@@ -440,29 +511,11 @@ function renderTestingOutput() {
 // ---- flow ----
 async function run() {
   if (DEBUG) $('debug').hidden = false;
+  document.querySelectorAll('.eyebrow').forEach(e => { e.textContent = UI_TEXT.studyTitle; });
   session.materialsHash = await materialsHash();
 
   // 1) Consent (avatar + question audio keep loading behind this screen)
-  currentStep = 'consent';
-  $('consent-text').textContent = PLACEHOLDER.consent;
-  $('consent-agree-label').textContent = PLACEHOLDER.consentAgree;
-  showScreen('screen-consent');
-  let loaded = false;
-  const refresh = () => { $('btn-consent').disabled = !($('consent-agree').checked && loaded); };
-  $('consent-agree').addEventListener('change', refresh);
-  assetsReady.then(() => {
-    loaded = true;
-    $('consent-status').textContent = '';
-    refresh();
-    updateDebug();
-  }).catch(err => {
-    console.error(err);
-    $('consent-status').textContent = `Error: ${err.message || err}`;
-  });
-  // resume audio inside the click itself (browsers only allow audio after a user action)
-  $('btn-consent').addEventListener('click', () => listener?.head.audioCtx.resume(), { once: true });
-  await clicked($('btn-consent'));
-  mark('consent_given');
+  await consentScreen();
 
   // 2) Microphone permission + check, before anything else happens
   await microphoneScreen();
@@ -474,23 +527,36 @@ async function run() {
   session.group = session.assignment.group;
   mark('group_assigned', { group: session.group });
 
-  // 3) Familiarization + dialogue (avatar present throughout)
+  // 3) Familiarization (shared instructions + the one standard encouragement) + dialogue
   showScreen('stage');
-  await dialogueStep({ id: 'familiarization', instructions: [PLACEHOLDER.familiarization, INSTRUCTIONS.encouragement] });
+  $('listening-text').textContent = UI_TEXT.answer.listening;
+  $('answer-hint').textContent = UI_TEXT.answer.hint;
+  $('btn-send').textContent = UI_TEXT.answer.send;
+  $('btn-rerecord').textContent = UI_TEXT.answer.rerecord;
+  await dialogueStep({
+    id: 'familiarization',
+    instructions: { ...UI_TEXT.familiarization, encouragement: INSTRUCTIONS.encouragement },
+    button: UI_TEXT.familiarization.button
+  });
   for (const step of DIALOGUE_STEPS) {
     await dialogueStep(step);
     if (step.id === 'D') stopMicrophone(); // last answer recorded
   }
 
-  // 4) Questionnaire (avatar hidden behind the questionnaire screen and paused)
+  // 4) Questionnaires, then demographics (avatar hidden behind these screens and paused)
   listener.head.stop();
   await runQuestionnaire();
+  await demographicsPage();
 
-  // 5) End
+  // 5) End / debrief
   currentStep = 'end';
+  await Promise.all(pendingTranscripts);
   session.completedAt = new Date().toISOString();
   mark('completed');
-  $('end-text').textContent = PLACEHOLDER.end;
+  $('end-heading').textContent = UI_TEXT.end.heading;
+  $('end-text').textContent = UI_TEXT.end.body;
+  $('support-heading').textContent = UI_TEXT.end.supportHeading;
+  $('support-text').textContent = UI_TEXT.end.support;
   if (DEBUG) renderTestingOutput();
   showScreen('screen-end');
 }

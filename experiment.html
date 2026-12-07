@@ -2,76 +2,150 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Conversation Study</title>
   <style>
+    :root {
+      --bg: #f6f1ea;          /* warm paper */
+      --panel: #faf6f1;
+      --card: #ffffff;
+      --ink: #3b342e;
+      --ink-soft: #5e554d;
+      --muted: #978c82;
+      --line: #e8dfd4;
+      --accent: #557d72;      /* muted sage */
+      --accent-hover: #486b61;
+      --accent-soft: #e7efea;
+      --warm: #d29c6e;        /* soft amber, used for the listening dot */
+      --stage: #d9cfc4;       /* plain warm backdrop behind the avatar */
+      --shadow: 0 1px 2px rgba(80, 60, 40, .05), 0 8px 28px rgba(80, 60, 40, .07);
+      --radius: 16px;
+    }
     * { box-sizing: border-box; }
-    html, body { margin: 0; height: 100%; font-family: Arial, Helvetica, sans-serif; color: #222; background: #e9e9e9; }
+    html, body { margin: 0; height: 100%; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color: var(--ink); background: var(--bg); -webkit-font-smoothing: antialiased;
+    }
+    h1 { font-size: 26px; font-weight: 600; margin: 0; letter-spacing: -.01em; }
+    h2 { font-size: 20px; font-weight: 600; margin: 0; }
+    p { margin: 0; }
 
-    /* Dialogue stage: always laid out (the avatar needs a real size when it loads) */
-    /* The avatar's face is the visual centre; the question text is a small, muted aid for when audio is unclear */
+    /* ---------- buttons ---------- */
+    button { font: inherit; }
+    .primary {
+      padding: 12px 30px; font-size: 16px; font-weight: 500; border: none; border-radius: 999px;
+      background: var(--accent); color: #fff; cursor: pointer;
+      box-shadow: 0 1px 2px rgba(40, 60, 50, .15); transition: background .15s ease, box-shadow .15s ease;
+    }
+    .primary:hover:not(:disabled) { background: var(--accent-hover); box-shadow: 0 2px 8px rgba(40, 60, 50, .18); }
+    .primary:disabled { background: #c9c2b9; box-shadow: none; cursor: default; }
+    .secondary {
+      padding: 11px 22px; font-size: 15px; border: 1px solid var(--line); border-radius: 999px;
+      background: transparent; color: var(--ink-soft); cursor: pointer; transition: background .15s ease;
+    }
+    .secondary:hover:not(:disabled) { background: #f0e9e1; }
+    .secondary:disabled { opacity: .5; cursor: default; }
+    button:focus-visible { outline: 3px solid #b9d0c7; outline-offset: 2px; }
+    [hidden] { display: none !important; }
+
+    /* ---------- dialogue stage: the avatar is the visual centre ---------- */
     #stage { display: grid; grid-template-columns: 68% 32%; height: 100vh; }
-    #avatar { width: 100%; height: 100%; background: #3a3a3a; }
-    #dialogue-panel { display: flex; flex-direction: column; justify-content: center; padding: 32px 28px; gap: 20px;
-                      overflow-y: auto; }
-    #line { font-size: 14px; line-height: 1.5; color: #8a8a8a; margin: 0; }
+    #avatar { width: 100%; height: 100%; background: var(--stage); }
+    #dialogue-panel {
+      background: var(--panel); border-left: 1px solid var(--line);
+      display: flex; flex-direction: column; justify-content: center; overflow-y: auto;
+    }
+    .panel-inner { padding: 40px 36px; display: flex; flex-direction: column; gap: 26px; }
+    #line { font-size: 14px; line-height: 1.6; color: var(--muted); }   /* small, muted aid */
 
     #instructions { display: flex; flex-direction: column; gap: 14px; }
-    #instructions[hidden] { display: none; }
-    #instructions p { font-size: 17px; line-height: 1.55; margin: 0; }
+    #instructions p { font-size: 16px; line-height: 1.65; color: var(--ink-soft); }
+    #instructions .encouragement {
+      color: var(--ink); background: var(--accent-soft); border-radius: 12px; padding: 14px 16px;
+    }
 
-    #review { display: flex; flex-direction: column; gap: 10px; }
-    #review[hidden] { display: none; }
-    #review-heading { font-size: 14px; color: #555; margin: 0; }
-    #review-transcript { font-size: 16px; line-height: 1.5; margin: 0; background: #fff; padding: 10px 12px;
-                         border-radius: 6px; max-height: 40vh; overflow-y: auto; white-space: pre-wrap; }
-    #review-transcript.pending, #review-transcript.empty { color: #888; font-style: italic; }
-    button.link { align-self: flex-start; background: none; border: none; padding: 0; color: #2f6fb3;
-                  font-size: 14px; text-decoration: underline; cursor: pointer; }
-    button.link[hidden] { display: none; }
-    #review-edit-wrap { display: flex; flex-direction: column; gap: 6px; }
-    #review-edit-wrap[hidden] { display: none; }
-    #review-edit-hint { font-size: 13px; color: #666; margin: 0; }
-    #review-edit { font: 15px/1.5 Arial, Helvetica, sans-serif; min-height: 120px; padding: 8px; resize: vertical; }
+    /* answering: calm, no timer, no warning colours */
+    #answer { display: flex; flex-direction: column; gap: 14px; }
+    .listening { display: flex; align-items: center; gap: 12px; font-size: 17px; color: var(--ink-soft); }
+    .breath {
+      width: 12px; height: 12px; border-radius: 50%; background: var(--warm); flex: none;
+      animation: breathe 5s ease-in-out infinite;
+    }
+    @keyframes breathe {
+      0%, 100% { transform: scale(.85); opacity: .45; }
+      50%      { transform: scale(1.25); opacity: .95; }
+    }
+    @media (prefers-reduced-motion: reduce) { .breath { animation: none; opacity: .8; } }
+    #answer-hint { font-size: 14px; color: var(--muted); }
+    .answer-buttons { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; }
+    #btn-next { align-self: flex-start; }
 
-    button.primary { align-self: flex-start; padding: 10px 28px; font-size: 17px; border: none; border-radius: 6px;
-                     background: #2f6fb3; color: #fff; cursor: pointer; }
-    button.primary:disabled { background: #a9b9c9; cursor: default; }
+    /* ---------- text pages (consent, microphone, questionnaires, end) ---------- */
+    .overlay { position: fixed; inset: 0; background: var(--bg); overflow-y: auto; padding: 56px 20px 72px; }
+    .card {
+      max-width: 680px; margin: 0 auto; background: var(--card); border-radius: var(--radius);
+      box-shadow: var(--shadow); padding: 40px 44px; display: flex; flex-direction: column; gap: 22px;
+    }
+    .card.wide { max-width: 900px; }
+    .eyebrow { font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+    .card p { font-size: 16px; line-height: 1.7; color: var(--ink-soft); }
+    .card .stack { display: flex; flex-direction: column; gap: 14px; }
+    .actions { display: flex; align-items: center; gap: 16px; margin-top: 4px; }
+    .status { color: var(--muted); font-size: 14px; }
+    .error { color: #a5523a; }
 
-    /* Full-screen screens drawn over the stage */
-    .overlay { position: fixed; inset: 0; background: #f6f6f6; overflow-y: auto; padding: 56px 24px; }
-    .overlay .content { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
-    .overlay p { font-size: 18px; line-height: 1.6; margin: 0; }
-    #consent-status { color: #777; font-size: 15px; }
-    label.agree { font-size: 17px; display: flex; gap: 10px; align-items: center; }
+    label.check {
+      display: flex; gap: 12px; align-items: flex-start; font-size: 15px; line-height: 1.55; color: var(--ink);
+      background: #faf7f3; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; cursor: pointer;
+    }
+    label.check input { margin-top: 3px; width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
 
-    table.likert { border-collapse: collapse; width: 100%; background: #fff; }
-    table.likert th, table.likert td { border-bottom: 1px solid #ddd; padding: 12px 6px; text-align: center; }
-    table.likert th { font-weight: normal; vertical-align: bottom; width: 9%; }
-    table.likert th:first-child, table.likert td.item { text-align: left; width: auto; font-size: 17px; line-height: 1.45; }
-    table.likert .num { display: block; font-weight: bold; }
-    table.likert .anchor { display: block; font-size: 13px; color: #555; margin-top: 4px; }
-    table.likert input { transform: scale(1.3); cursor: pointer; }
-
-    #rec-indicator { margin: 0; font-size: 17px; color: #c62828; font-weight: bold; }
-    #rec-indicator::before { content: '●'; margin-right: 8px; animation: blink 1.2s infinite; }
-    @keyframes blink { 50% { opacity: .25; } }
-
-    #mic-error { color: #c62828; }
-    #mic-level { height: 14px; background: #ddd; border-radius: 7px; overflow: hidden; max-width: 420px; }
-    #mic-level-bar { height: 100%; width: 0; background: #2e7d32; transition: width 60ms linear; }
+    #mic-level { height: 12px; background: #eee7df; border-radius: 6px; overflow: hidden; max-width: 420px; }
+    #mic-level-bar { height: 100%; width: 0; background: var(--accent); transition: width 60ms linear; }
     #mic-check { display: flex; flex-direction: column; gap: 20px; }
-    #mic-check[hidden] { display: none; }
 
-    .recording { background: #fff; padding: 12px 16px; border-radius: 6px; margin-bottom: 12px; }
-    .recording h3 { margin: 0 0 8px; font-size: 16px; }
-    .recording h3 small { font-weight: normal; color: #777; }
+    /* Likert tables */
+    table.likert { border-collapse: separate; border-spacing: 0; width: 100%; }
+    table.likert th { font-weight: 500; vertical-align: bottom; width: 8.5%; padding: 0 4px 12px; text-align: center;
+                      border-bottom: 1px solid var(--line); }
+    table.likert td { padding: 14px 4px; text-align: center; border-bottom: 1px solid #f1ebe4; }
+    table.likert tr:last-child td { border-bottom: none; }
+    table.likert tbody tr:hover td { background: #fbf8f4; }
+    table.likert th:first-child, table.likert td.item { text-align: left; width: auto; font-size: 15px; line-height: 1.55;
+                                                        color: var(--ink); padding-right: 16px; }
+    table.likert .num { display: block; font-size: 14px; color: var(--ink); }
+    table.likert .anchor { display: block; font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.3; }
+    table.likert input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; margin: 0; }
+
+    /* Demographics */
+    .field { display: flex; flex-direction: column; gap: 10px; padding-bottom: 20px; border-bottom: 1px solid #f1ebe4; }
+    .field:last-child { border-bottom: none; padding-bottom: 0; }
+    .field > .q { font-size: 15px; font-weight: 500; color: var(--ink); }
+    .field input[type=text], .field input[type=number] {
+      font: inherit; font-size: 15px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+      max-width: 360px; color: var(--ink); background: #fff;
+    }
+    .field input[type=text]:focus, .field input[type=number]:focus { outline: 2px solid #b9d0c7; border-color: #b9d0c7; }
+    .options { display: flex; flex-direction: column; gap: 8px; }
+    .options label { display: flex; gap: 10px; align-items: center; font-size: 15px; color: var(--ink-soft); cursor: pointer; }
+    .options input[type=radio] { width: 17px; height: 17px; accent-color: var(--accent); margin: 0; }
+    .options input[type=text] { margin-left: 27px; width: calc(100% - 27px); }
+
+    /* End page */
+    .support { background: var(--accent-soft); border-radius: 12px; padding: 18px 20px; display: flex; flex-direction: column; gap: 8px; }
+    .support h2 { font-size: 16px; }
+
+    /* Testing output (?debug only) */
+    #session-dump { display: flex; flex-direction: column; gap: 12px; border-top: 1px dashed var(--line); padding-top: 18px; }
+    .recording { background: #faf7f3; padding: 12px 16px; border-radius: 10px; }
+    .recording h3 { margin: 0 0 8px; font-size: 15px; }
+    .recording h3 small { font-weight: normal; color: var(--muted); }
     .recording audio { display: block; margin-bottom: 6px; }
-    .recording .transcript { font-size: 15px; margin-top: 8px; }
-    .recording .transcript-errors { font-size: 13px; color: #a66; }
-
-    #debug { position: fixed; right: 8px; bottom: 8px; z-index: 10; background: rgba(0,0,0,.75); color: #9f9;
-             font: 12px/1.5 monospace; padding: 8px 10px; border-radius: 4px; white-space: pre; pointer-events: none; }
-    #session-json { font: 12px/1.4 monospace; background: #fff; padding: 12px; overflow-x: auto; }
+    .recording p { font-size: 14px !important; }
+    #session-json { font: 12px/1.4 ui-monospace, Menlo, monospace; background: #faf7f3; padding: 12px; overflow-x: auto; }
+    #debug { position: fixed; right: 8px; bottom: 8px; z-index: 10; background: rgba(40, 34, 30, .78); color: #cfe8d6;
+             font: 12px/1.5 ui-monospace, Menlo, monospace; padding: 8px 10px; border-radius: 6px; white-space: pre; pointer-events: none; }
   </style>
 
   <script type="importmap">
@@ -90,54 +164,82 @@
   <main id="stage">
     <div id="avatar"></div>
     <section id="dialogue-panel">
-      <div id="instructions" hidden></div>
-      <p id="line"></p>
-      <p id="rec-indicator" hidden>Recording</p>
-      <div id="review" hidden>
-        <p id="review-heading"></p>
-        <p id="review-transcript"></p>
-        <button id="btn-edit" class="link" type="button"></button>
-        <div id="review-edit-wrap" hidden>
-          <p id="review-edit-hint"></p>
-          <textarea id="review-edit" aria-label="Correct or add to the transcript (optional)"></textarea>
+      <div class="panel-inner">
+        <div id="instructions" hidden>
+          <h2 id="instr-heading"></h2>
+          <p id="instr-body"></p>
+          <p id="instr-encouragement" class="encouragement"></p>
         </div>
+        <p id="line"></p>
+        <div id="answer" hidden>
+          <div class="listening"><span class="breath" aria-hidden="true"></span><span id="listening-text"></span></div>
+          <p id="answer-hint"></p>
+          <div class="answer-buttons">
+            <button id="btn-send" class="primary" type="button"></button>
+            <button id="btn-rerecord" class="secondary" type="button"></button>
+          </div>
+        </div>
+        <button id="btn-next" class="primary" type="button" hidden></button>
       </div>
-      <button id="btn-next" class="primary" disabled>Next</button>
     </section>
   </main>
 
   <section id="screen-consent" class="overlay">
-    <div class="content">
-      <p id="consent-text"></p>
-      <label class="agree"><input type="checkbox" id="consent-agree"> <span id="consent-agree-label"></span></label>
-      <button id="btn-consent" class="primary" disabled>Continue</button>
-      <span id="consent-status">Loading…</span>
+    <div class="card">
+      <p class="eyebrow"></p>
+      <h1 id="consent-heading"></h1>
+      <div id="consent-body" class="stack"></div>
+      <label class="check"><input type="checkbox" id="consent-agree"><span id="consent-agree-label"></span></label>
+      <label class="check"><input type="checkbox" id="consent-crisis"><span id="consent-crisis-label"></span></label>
+      <div class="actions">
+        <button id="btn-consent" class="primary" disabled></button>
+        <span id="consent-status" class="status"></span>
+      </div>
     </div>
   </section>
 
   <section id="screen-mic" class="overlay" hidden>
-    <div class="content">
+    <div class="card">
+      <p class="eyebrow"></p>
+      <h1 id="mic-heading"></h1>
       <p id="mic-text"></p>
-      <button id="btn-mic-allow" class="primary">Allow microphone</button>
-      <p id="mic-error"></p>
+      <div class="actions"><button id="btn-mic-allow" class="primary"></button></div>
+      <p id="mic-error" class="error"></p>
       <div id="mic-check" hidden>
         <div id="mic-level"><div id="mic-level-bar"></div></div>
-        <button id="btn-mic-continue" class="primary" disabled>Continue</button>
+        <div class="actions"><button id="btn-mic-continue" class="primary" disabled></button></div>
       </div>
     </div>
   </section>
 
   <section id="screen-questionnaire" class="overlay" hidden>
-    <div class="content">
+    <div class="card wide">
+      <p class="eyebrow"></p>
       <p id="q-prompt"></p>
       <form id="q-form" onsubmit="return false"></form>
-      <button id="btn-q-next" class="primary" disabled>Next</button>
+      <div class="actions"><button id="btn-q-next" class="primary" disabled></button></div>
+    </div>
+  </section>
+
+  <section id="screen-demographics" class="overlay" hidden>
+    <div class="card">
+      <p class="eyebrow"></p>
+      <h1 id="demo-heading"></h1>
+      <p id="demo-prompt"></p>
+      <form id="demo-form" class="stack" onsubmit="return false"></form>
+      <div class="actions"><button id="btn-demo-next" class="primary" disabled></button></div>
     </div>
   </section>
 
   <section id="screen-end" class="overlay" hidden>
-    <div class="content">
+    <div class="card">
+      <p class="eyebrow"></p>
+      <h1 id="end-heading"></h1>
       <p id="end-text"></p>
+      <div class="support">
+        <h2 id="support-heading"></h2>
+        <p id="support-text"></p>
+      </div>
       <div id="session-dump" hidden>
         <h2>Testing only (?debug)</h2>
         <div id="recordings-list"></div>

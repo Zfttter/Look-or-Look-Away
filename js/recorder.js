@@ -103,12 +103,12 @@ function startTranscriber(t0, onUpdate) {
 
   return {
     out,
-    // Let the recognizer finalize what it has heard; give up after 4 s
-    stop: () => new Promise(resolve => {
+    // Let the recognizer finalize what it has heard (abort = drop it, for a discarded attempt); give up after 4 s
+    stop: (abort = false) => new Promise(resolve => {
       resolveEnd = resolve;
       active = false;
       if (out.finished) return resolve(out);
-      try { rec.stop(); } catch { finish(); }
+      try { abort ? rec.abort() : rec.stop(); } catch { finish(); }
       setTimeout(() => { if (!out.finished) { out.errors.push({ error: 'stop-timeout', atMs: now() }); finish(); } }, 4000);
     })
   };
@@ -116,7 +116,8 @@ function startTranscriber(t0, onUpdate) {
 
 // One answer = one audio file + one transcript. start() begins both; stop() resolves with the audio
 // blob and metadata as soon as the recorder has flushed, and with the transcript once recognition
-// has finalized (transcriptDone).
+// has finalized (transcriptDone). stop({ discard: true }) is for a re-recorded attempt: recognition is
+// aborted rather than finalized.
 export function startAnswer(stream, { stepId, onTranscript } = {}) {
   const mimeType = pickMime();
   const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
@@ -129,7 +130,7 @@ export function startAnswer(stream, { stepId, onTranscript } = {}) {
   return {
     startedAt,
     get transcript() { return transcriber.out; },
-    stop() {
+    stop({ discard = false } = {}) {
       const stoppedAt = performance.now();
       const audioDone = new Promise(resolve => {
         recorder.onstop = () => {
@@ -145,7 +146,7 @@ export function startAnswer(stream, { stepId, onTranscript } = {}) {
         };
         recorder.stop();
       });
-      const transcriptDone = transcriber.stop().then(t => ({
+      const transcriptDone = transcriber.stop(discard).then(t => ({
         ...t,
         text: t.segments.map(s => s.text).filter(Boolean).join(' ')
       }));

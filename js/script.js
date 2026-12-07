@@ -24,16 +24,75 @@ export const INSTRUCTIONS = deepFreeze({
   encouragement: "Please share in as much detail as you feel comfortable with — there are no right or wrong answers, and you can take your time."
 });
 
-// After each spoken answer: the automatic transcript is shown, with an OPTIONAL box to correct or add to it.
-// The spoken answer (audio + transcript) is the primary data; typing is never required.
-export const ANSWER_REVIEW = deepFreeze({
-  doneButton: "Done answering",
-  transcribing: "Transcribing…",
-  heading: "Here is what we heard (automatic transcript):",
-  empty: "(No transcript is available for this answer.)",
-  editButton: "Correct or add something (optional)",
-  editHint: "You can fix any words that were misheard or add anything you'd like. This is optional — if the transcript looks fine, just click Next.",
-  nextButton: "Next"
+// Every other participant-facing text (identical for all groups). [Placeholder: ...] = text the researcher
+// will supply. Answers are spoken only: there is no typing during the conversation, no timer, no time limit.
+export const UI_TEXT = deepFreeze({
+  studyTitle: "Conversation Study",
+  consent: {
+    heading: "Consent to take part",
+    body: [
+      "[Placeholder: study information and consent details.]",
+      "During the conversation, your spoken answers will be audio-recorded and automatically transcribed into text.",
+      "The listener you will talk to is a computer-animated character, and its voice is AI-generated, not a human voice."
+    ],
+    agree: "I have read the information above and agree to take part.",
+    notInCrisis: "I am not currently experiencing a serious mental health crisis or severe psychological distress.",
+    button: "Continue",
+    loading: "Loading…"
+  },
+  mic: {
+    heading: "Microphone",
+    intro: "This study records your spoken answers. When you click the button below, your browser will ask for permission to use your microphone. Please choose \"Allow\".",
+    allowButton: "Allow microphone",
+    retryButton: "Try again",
+    check: "Microphone connected. Please say a few words to check that it is working — the bar below should move. Then click Continue.",
+    continueButton: "Continue",
+    errors: {
+      denied: "Microphone access was blocked. This study cannot continue without a microphone. To allow it, click the icon at the left of the address bar, set Microphone to \"Allow\", and then reload this page.",
+      'no-device': "No microphone was found. Please connect a microphone and click Try again.",
+      busy: "Your microphone is being used by another application. Please close that application and click Try again.",
+      insecure: "This page must be opened over a secure (https) connection to use the microphone.",
+      unsupported: "This browser cannot record audio. Please use the latest version of Google Chrome.",
+      other: "The microphone could not be started. Please click Try again."
+    }
+  },
+  familiarization: {
+    heading: "Before we begin",
+    body: "[Placeholder: interface familiarization. The listener will ask you a few questions out loud. When she has finished asking, simply answer aloud. When you have finished your answer, click \"Send\". If you are not happy with an answer, you can click \"Re-record\" and say it again.]",
+    button: "Start the conversation"
+  },
+  answer: {
+    listening: "I'm listening…",
+    hint: "Take your time — there's no rush.",
+    send: "Send",
+    rerecord: "Re-record"
+  },
+  continueButton: "Continue",
+  nextButton: "Next",
+  end: {
+    heading: "Thank you",
+    body: "[Placeholder: end of study / debriefing.]",
+    supportHeading: "Support",
+    support: "[Placeholder: mental health support resources — hotlines and links.]"
+  }
+});
+
+// Demographics (after all questionnaires; control variables)
+export const DEMOGRAPHICS = deepFreeze({
+  heading: "About you",
+  prompt: "Finally, please tell us a little about yourself.",
+  items: [
+    { id: 'age', type: 'number', label: "What is your age (in years)?", min: 1, max: 120 },
+    { id: 'gender', type: 'choice', label: "What is your gender?",
+      options: ["Woman", "Man", "Non-binary", "Prefer to self-describe", "Prefer not to say"],
+      selfDescribe: "Prefer to self-describe", selfDescribePlaceholder: "Please describe" },
+    { id: 'nationality', type: 'text', label: "What is your nationality?" },
+    { id: 'nativeLanguage', type: 'text', label: "What is your native (first) language?" },
+    { id: 'education', type: 'choice', label: "What is the highest level of education you have completed?",
+      options: ["Less than high school", "High school diploma or equivalent", "Some college, no degree",
+                "Associate degree", "Bachelor's degree", "Master's degree", "Doctoral or professional degree",
+                "Prefer not to say"] }
+  ]
 });
 
 const LIKERT_5 =['Strongly disagree', 'Disagree', 'Neutral', 'Agree', 'Strongly agree'];
@@ -92,7 +151,7 @@ export function distinctivenessItems(group) {
 
 // Fingerprint of every text constant above; saved with each session so data can be tied to the exact wording.
 export async function materialsHash() {
-  const text = JSON.stringify({ DIALOGUE, INSTRUCTIONS, ANSWER_REVIEW, FHS, MANIPULATION_CHECK, TOPIC_CHECK });
+  const text = JSON.stringify({ DIALOGUE, INSTRUCTIONS, UI_TEXT, FHS, MANIPULATION_CHECK, TOPIC_CHECK, DEMOGRAPHICS });
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
