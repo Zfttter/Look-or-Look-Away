@@ -2,7 +2,7 @@
 // true  : ?debug (researcher overlay + recordings/session data on the end page) and
 //         ?group=direct|downcast|eyes-closed (offline preview, nothing saved) and ?test work.
 // false : all of them are ignored — set this to false for the real data collection.
-export const TESTING_FEATURES = true;
+export const TESTING_FEATURES = false;
 
 // Supabase project. The publishable key is designed to be public (it only maps to the anon role);
 // what a browser may do is decided by the grants and Row Level Security in supabase/01_schema.sql.

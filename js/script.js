@@ -14,7 +14,7 @@ export const GROUPS = deepFreeze(['direct', 'downcast', 'eyes-closed']);
 export const DIALOGUE = deepFreeze({
   A1: "Hi, thank you for being here. Let's start with something easy — how has your day been so far?",
   A2: "That's good to hear. Before we begin, has there been any small thing lately that made you feel okay or content?",
-  B: "Thank you for sharing that. Now I'd like you to think back to something you still feel a little regret about — it can be about anything, and it doesn't have to be something big. To start, could you tell me roughly what it was and around when it happened?",
+  B: "Thank you for sharing that. Now I'd like you to think back to something you still feel some regret about — it can be about anything. Take a moment, and when something comes to mind, could you tell me roughly what it was and around when it happened?",
   C: "Looking back now, do you ever feel that things might have turned out differently if you had done something another way? Has this experience changed how you see yourself in any way, or is there a part of it that still feels painful when you think about it now? If you're willing, feel free to tell me more about how that feels.",
   D: "Thank you for being willing to share this with me. Looking back and feeling this kind of regret is something many people experience — it's very normal. Finally, if the you of today could say one thing to your past self, what would you want to say?",
   closing: "Thank you for sharing. That's the end of our conversation. Next, please complete a few short questions."

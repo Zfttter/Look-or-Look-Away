@@ -11,6 +11,10 @@
 // NOTE: OpenAI's docs say these TTS models shut down on 2027-01-06 and whisper-1 on 2027-02-26:
 // render before then. The rendered files keep working (the page never calls OpenAI).
 //
+// Re-render only some lines (others keep their audio and manifest entries untouched; the engine, voice,
+// model and instructions must be the same as for the existing files):
+//   node --env-file=.env tools/render-audio.mjs --only B          # or --only B,C
+//
 // ElevenLabs: --engine elevenlabs (ELEVENLABS_API_KEY; --list-voices, --voice <voice_id>)
 // macOS system voice (offline fallback, development only): --engine macos [--voice Samantha]
 //
@@ -33,6 +37,7 @@ const argv = process.argv.slice(2);
 const opt = (name, dflt) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : dflt; };
 const OUT = opt('--out', join(ROOT, 'audio')); // --out only for testing; the page loads ./audio/
 const ENGINE = opt('--engine', 'openai');
+const ONLY = opt('--only', null)?.split(',').map(s => s.trim()).filter(Boolean) ?? null;
 
 // ---- OpenAI settings (fixed for the study; recorded in the manifest) ----
 const OPENAI = {
@@ -302,13 +307,27 @@ if (argv.includes('--list-voices')) {
 
 const tmp = mkdtempSync(join(tmpdir(), 'render-audio-'));
 try {
-  const lines = Object.entries(DIALOGUE).map(([id, text]) => ({ id, text }));
+  let lines = Object.entries(DIALOGUE).map(([id, text]) => ({ id, text }));
+  let previous = null;
+  if (ONLY) {
+    const unknown = ONLY.filter(id => !(id in DIALOGUE));
+    if (unknown.length) throw new Error(`--only: no DIALOGUE line ${unknown.join(', ')}`);
+    previous = JSON.parse(readFileSync(join(OUT, 'manifest.json'), 'utf8'));
+    lines = lines.filter(l => ONLY.includes(l.id));
+  }
   const engines = { openai: renderOpenAI, elevenlabs: renderEleven, macos: renderMac };
   if (!engines[ENGINE]) throw new Error(`--engine must be one of ${Object.keys(engines).join(', ')}`);
   const { lines: rendered, meta } = await engines[ENGINE](lines, tmp);
 
   mkdirSync(OUT, { recursive: true });
-  const manifest = { generatedAt: new Date().toISOString(), ...meta, lines: {} };
+  let manifest = { generatedAt: new Date().toISOString(), ...meta, lines: {} };
+  if (previous) {
+    const { generatedAt, lines: oldLines, ...oldMeta } = previous;
+    if (JSON.stringify(oldMeta) !== JSON.stringify(meta)) {
+      throw new Error('--only: engine/voice/settings differ from the existing audio/manifest.json — re-render all lines instead');
+    }
+    manifest = { generatedAt, ...meta, lines: { ...oldLines } };
+  }
   for (const r of rendered) {
     const sr = r.sampleRate;
     const ms = (sec) => Math.round(sec * 1000);
@@ -328,10 +347,13 @@ try {
       words: kept.map(w => w.lip),
       wtimes: kept.map(w => ms(w.start)),
       wdurations: kept.map(w => Math.max(1, ms(w.end) - ms(w.start))),
-      ...(r.alignment ? { alignment: r.alignment } : {})
+      ...(r.alignment ? { alignment: r.alignment } : {}),
+      ...(previous ? { renderedAt: new Date().toISOString() } : {})
     };
     console.log(`${r.id.padEnd(8)} ${String(manifest.lines[r.id].durationMs).padStart(6)} ms  ${kept.length} words`);
   }
+  // keep the DIALOGUE order
+  manifest.lines = Object.fromEntries(Object.keys(DIALOGUE).filter(id => manifest.lines[id]).map(id => [id, manifest.lines[id]]));
   writeFileSync(join(OUT, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   console.log(`wrote ${OUT}/manifest.json  (${manifest.engine}; voice ${manifest.voice.name ?? manifest.voice.id})`);
 } finally {
