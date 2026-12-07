@@ -24,14 +24,14 @@ export const INSTRUCTIONS = deepFreeze({
   encouragement: "Please share in as much detail as you feel comfortable with — there are no right or wrong answers, and you can take your time."
 });
 
-// Every other participant-facing text (identical for all groups). [Placeholder: ...] = text the researcher
-// will supply. Answers are spoken only: there is no typing during the conversation, no timer, no time limit.
+// Every other participant-facing text (identical for all groups).
+// Answers are spoken only: there is no typing during the conversation, no timer, no time limit.
 export const UI_TEXT = deepFreeze({
   studyTitle: "Conversation Study",
   consent: {
     heading: "Consent to take part",
     body: [
-      "[Placeholder: study information and consent details.]",
+      "In this study, you will have a short spoken conversation with a virtual listener and then answer a few questions. Taking part is voluntary, and you can stop at any time.",
       "During the conversation, your spoken answers will be audio-recorded and automatically transcribed into text.",
       "The listener you will talk to is a computer-animated character, and its voice is AI-generated, not a human voice."
     ],
@@ -58,7 +58,7 @@ export const UI_TEXT = deepFreeze({
   },
   familiarization: {
     heading: "Before we begin",
-    body: "[Placeholder: interface familiarization. The listener will ask you a few questions out loud. When she has finished asking, simply answer aloud. When you have finished your answer, click \"Send\". If you are not happy with an answer, you can click \"Re-record\" and say it again.]",
+    body: "The listener will ask you a few questions out loud. When she has finished asking, simply answer aloud. When you have finished your answer, click \"Send\". If you are not happy with an answer, you can click \"Re-record\" and say it again.",
     button: "Start the conversation"
   },
   answer: {
@@ -71,9 +71,9 @@ export const UI_TEXT = deepFreeze({
   nextButton: "Next",
   end: {
     heading: "Thank you",
-    body: "[Placeholder: end of study / debriefing.]",
+    body: "Thank you for taking part in this study. You can now close this page.",
     supportHeading: "Support",
-    support: "[Placeholder: mental health support resources — hotlines and links.]"
+    support: "Talking about regrets can bring up difficult feelings. If you feel upset after this conversation, please consider talking to someone you trust, or contact a mental health professional or a local support line."
   }
 });
 
