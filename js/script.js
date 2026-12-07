@@ -33,13 +33,9 @@ export const UI_TEXT = deepFreeze({
   consent: {
     heading: "Consent to take part",
     body: [
-      "In this study, you will have a short spoken conversation with a virtual listener and then answer some questions about the conversation and about yourself.",
-      "During the conversation, the listener will ask you about your day and about something from your past that you still feel some regret about. You decide what to talk about and how much to share. Recalling a regret may bring up some uncomfortable feelings.",
-      "Your spoken answers will be audio-recorded. The recordings and your answers are stored on a secure cloud server. After data collection, the recordings will be transcribed into text automatically using a service provided by OpenAI.",
-      "The listener you will talk to is a computer-animated character, and its voice is AI-generated, not a human voice.",
-      "We record your Prolific ID so that we can confirm your participation. We do not ask for your name.",
-      "Taking part is voluntary. You can stop at any time by closing this page. If you have any questions, you can contact the researcher through Prolific's messaging system.",
-      "To take part, you must be at least 18 years old and a native English speaker."
+      "This is a short research project for a university course. In this study, you will have a brief spoken conversation with a virtual listener on screen, and then answer a few short questionnaires. During the conversation you will be asked to recall and talk about a personal experience, including something you feel some regret about.",
+      "Your spoken answers will be audio-recorded and later transcribed into text for analysis. The listener is a computer-animated character and its voice is AI-generated, not a real person. The whole study takes about 15 minutes.",
+      "Your responses are collected for a course research project and will be kept private and used only for this project. Taking part is voluntary — you may stop at any time by closing the page."
     ],
     agree: "I have read the information above and agree to take part.",
     notInCrisis: "I am not currently experiencing a serious mental health crisis or severe psychological distress.",
@@ -105,16 +101,7 @@ export const UI_TEXT = deepFreeze({
       button: "Return to Prolific"
     },
     supportHeading: "Support",
-    support: "Talking about regrets can bring up difficult feelings. If you feel upset after this conversation, please consider talking to someone you trust, or contact a mental health professional or one of these support lines:",
-    // checked against each service's official website, 2026-12-07
-    resources: [
-      { region: "United Kingdom and Ireland", service: "Samaritans", contact: "call 116 123" },
-      { region: "United States", service: "988 Suicide & Crisis Lifeline", contact: "call or text 988" },
-      { region: "Canada", service: "9-8-8 Suicide Crisis Helpline", contact: "call or text 9-8-8" },
-      { region: "Australia", service: "Lifeline", contact: "call 13 11 14 or text 0477 13 11 14" },
-      { region: "New Zealand", service: "Need to talk? 1737", contact: "call or text 1737" }
-    ],
-    emergency: "These services are available 24 hours a day. If you are in immediate danger, please call your local emergency number."
+    support: "Talking about regrets can sometimes bring up difficult feelings. If you feel upset after this conversation, please consider talking to someone you trust, or contacting a mental health professional or a support line in your country."
   }
 });
 

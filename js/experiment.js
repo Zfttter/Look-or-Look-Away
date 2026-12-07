@@ -802,9 +802,6 @@ async function run() {
   const E = UI_TEXT.end;
   $('support-heading').textContent = E.supportHeading;
   $('support-text').textContent = E.support;
-  $('support-resources').innerHTML = E.resources.map(r =>
-    `<li><span class="region">${esc(r.region)}</span> ${esc(r.service)}: ${esc(r.contact)}</li>`).join('');
-  $('support-emergency').textContent = E.emergency;
   $('support').hidden = false;
   if (DEBUG) renderTestingOutput();
 }
