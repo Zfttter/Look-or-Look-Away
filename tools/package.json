@@ -1,0 +1,9 @@
+{
+  "name": "look-or-look-away-tools",
+  "private": true,
+  "type": "module",
+  "description": "Local researcher tools (never deployed)",
+  "dependencies": {
+    "@supabase/supabase-js": "2.120.0"
+  }
+}

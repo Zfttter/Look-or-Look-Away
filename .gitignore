@@ -3,3 +3,8 @@
 # API keys for tools/render-audio.mjs (never commit)
 .env
 .env.*
+
+# Participant data and local tooling — never commit (the repository is public)
+transcripts/
+data/
+node_modules/
