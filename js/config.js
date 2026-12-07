@@ -4,6 +4,10 @@
 // false : all of them are ignored — set this to false for the real data collection.
 export const TESTING_FEATURES = false;
 
+// "Hear the question again" button while the participant answers (all groups identically).
+// It was added on 2026-12-07 after the first 18 participants, who did not have it.
+export const REPEAT_BUTTON = true;
+
 // Supabase project. The publishable key is designed to be public (it only maps to the anon role);
 // what a browser may do is decided by the grants and Row Level Security in supabase/01_schema.sql.
 export const SUPABASE_URL = 'https://uoqekzywsmfmfpcdluwi.supabase.co';

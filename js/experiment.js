@@ -2,7 +2,7 @@ import { createListener } from './listener.js';
 import { GROUPS, DIALOGUE, INSTRUCTIONS, UI_TEXT, FHS, MANIPULATION_CHECK, TOPIC_CHECK, DEMOGRAPHICS,
          distinctivenessItems, materialsHash } from './script.js';
 import * as db from './db.js';
-import { TESTING_FEATURES, PROLIFIC_COMPLETION_URL } from './config.js';
+import { TESTING_FEATURES, PROLIFIC_COMPLETION_URL, REPEAT_BUTTON } from './config.js';
 import { loadPrompts } from './prompts.js';
 import { requestMicrophone, levelMeter, startAnswer } from './recorder.js';
 
@@ -316,38 +316,56 @@ function setListening(on) {
   }
 }
 
-// Spoken answer with Send / Re-record. No timer, no limit, no text on screen. Nothing is transcribed in the
-// browser. A re-recorded attempt is discarded (its audio is dropped); only its timing is kept.
+// Spoken answer with Send / Re-record (and, if REPEAT_BUTTON, "Hear the question again"). No timer, no limit,
+// no text on screen. Nothing is transcribed in the browser. A re-recorded attempt is discarded (its audio is
+// dropped); only its timing is kept. "Hear the question again" also drops the recording so far, she asks the
+// question again (C: after returning to direct gaze, 1500 ms in every group), and a fresh recording starts.
 async function recordAnswer(step, rec) {
   const send = $('btn-send');
   const rerecord = $('btn-rerecord');
+  const repeat = $('btn-repeat');
+  const buttons = REPEAT_BUTTON ? { send, rerecord, repeat } : { send, rerecord };
+  const enable = (on) => Object.values(buttons).forEach(b => { b.disabled = !on; });
   rec.discardedAttempts = [];
+  rec.rerecords = 0;
+  rec.repeats = 0;
+  let shiftPending = true; // C: shift to the assigned posture once she has finished asking (again after a repeat)
 
   for (let attempt = 1; ; attempt++) {
     const answer = startAnswer(mic.stream, { stepId: step.id });
     setListening(true);
     if (attempt === 1) rec.recordingStartedAt = Math.round(answer.startedAt); // first attempt
     activity = `listening (attempt ${attempt})`;
-    send.disabled = true;
-    rerecord.disabled = true;
+    enable(false);
     $('answer').hidden = false;
     mark('recording_start', { step: step.id, attempt });
 
-    // C: shift to the assigned posture as soon as she has finished asking (first attempt only)
-    if (attempt === 1 && step.afterSpeech) await step.afterSpeech(rec);
+    if (shiftPending && step.afterSpeech) await step.afterSpeech(rec);
+    shiftPending = false;
 
-    send.disabled = false;
-    rerecord.disabled = false;
-    const choice = await choose({ send, rerecord });
-    send.disabled = true;
-    rerecord.disabled = true;
+    enable(true);
+    const choice = await choose(buttons);
+    enable(false);
 
     if (choice === 'rerecord') {
       // visible feedback: the old recording is gone, a new one is about to start
       setListening(false);
       const [a] = await Promise.all([answer.stop().audioDone, sleep(1100)]);
-      rec.discardedAttempts.push({ attempt, startedAt: a.meta.startedAt, stoppedAt: a.meta.stoppedAt, durationMs: a.meta.durationMs });
+      rec.discardedAttempts.push({ attempt, reason: 'rerecord', startedAt: a.meta.startedAt, stoppedAt: a.meta.stoppedAt, durationMs: a.meta.durationMs });
+      rec.rerecords++;
       mark('rerecord', { step: step.id, attempt });
+      continue;
+    }
+
+    if (choice === 'repeat') {
+      $('answer').hidden = true;
+      const a = await answer.stop().audioDone;
+      rec.discardedAttempts.push({ attempt, reason: 'repeat', startedAt: a.meta.startedAt, stoppedAt: a.meta.stoppedAt, durationMs: a.meta.durationMs });
+      rec.repeats++;
+      mark('repeat_question', { step: step.id, attempt });
+      if (step.beforeRepeat) await step.beforeRepeat(rec); // C: back to direct gaze before asking again
+      await speakPrompt(step, rec);
+      shiftPending = true;
       continue;
     }
 
@@ -370,6 +388,26 @@ async function recordAnswer(step, rec) {
   }
 }
 
+// She says the step's question; the subtitle under her head shows it phrase by phrase and fades out when she
+// finishes. Used the first time and for every "Hear the question again". rec.speech is the latest playback
+// (the one the answer follows); rec.speeches lists them all.
+async function speakPrompt(step, rec) {
+  activity = 'speaking';
+  rec.speeches ??= [];
+  mark('speech_start', { step: step.id, playback: rec.speeches.length + 1 });
+  const sub = subtitleFor(step.text, prompts[step.prompt]);
+  const s = await listener.speak(prompts[step.prompt], { onWord: sub.onWord });
+  sub.hide();
+  rec.speech = {
+    file: prompts[step.prompt].file,
+    startedAt: Math.round(s.startedAt), endedAt: Math.round(s.endedAt),
+    durationMs: Math.round(s.endedAt - s.startedAt), audioDurationMs: prompts[step.prompt].durationMs
+  };
+  rec.speeches.push(rec.speech);
+  activity = '-';
+  mark('speech_end', { step: step.id });
+}
+
 // Step sequence:
 //   text shown -> she says the question -> [record steps] spoken answer (Send / Re-record) ->
 //   [other steps] Continue button -> next step.
@@ -390,22 +428,8 @@ async function dialogueStep(step) {
     rec.textDisplayedAt = mark('text_displayed', { step: step.id }).t;
   }
 
-  if (step.prompt) {
-    // the question appears only as a subtitle under her head, phrase by phrase as she says it,
-    // and fades out when she finishes; nothing is shown while the participant answers
-    activity = 'speaking';
-    mark('speech_start', { step: step.id });
-    const sub = subtitleFor(step.text, prompts[step.prompt]);
-    const s = await listener.speak(prompts[step.prompt], { onWord: sub.onWord });
-    sub.hide();
-    rec.speech = {
-      file: prompts[step.prompt].file,
-      startedAt: Math.round(s.startedAt), endedAt: Math.round(s.endedAt),
-      durationMs: Math.round(s.endedAt - s.startedAt), audioDurationMs: prompts[step.prompt].durationMs
-    };
-    activity = '-';
-    mark('speech_end', { step: step.id });
-  }
+  // the question appears only as a subtitle under her head; nothing is shown while the participant answers
+  if (step.prompt) await speakPrompt(step, rec);
 
   if (step.record) {
     await recordAnswer(step, rec);
@@ -428,9 +452,10 @@ function saveDialogueStep(rec) {
     save(`${rec.id} answer`, {
       [`${p}_audio_path`]: db.recordingPath(rec.id),
       [`${p}_recording_ms`]: rec.recording.durationMs,
-      [`${p}_rerecord_count`]: rec.attempts - 1,
+      [`${p}_rerecord_count`]: rec.rerecords,
+      [`${p}_repeat_count`]: rec.repeats,
       [`${p}_attempt`]: rec.attempts,
-      [`${p}_speech_start_at`]: iso(rec.speech.startedAt),
+      [`${p}_speech_start_at`]: iso(rec.speech.startedAt), // latest playback of the question
       [`${p}_speech_end_at`]: iso(rec.speech.endedAt),
       [`${p}_answer_start_at`]: iso(rec.recording.startedAt), // the submitted attempt
       [`${p}_sent_at`]: iso(rec.sentAt)
@@ -457,6 +482,13 @@ const DIALOGUE_STEPS = [
   // to direct gaze (1500 ms, all groups): time in the posture depends only on how long the answer takes.
   { id: 'C',  text: DIALOGUE.C,  prompt: 'C',  record: true,
     afterSpeech: (rec) => gazeTo(session.group, rec, 'gaze'),
+    // "Hear the question again" during the answer: back to direct first (1500 ms, every group), so the posture
+    // shift again starts only when she has finished asking. Earlier shifts are kept in rec.earlierShifts.
+    beforeRepeat: async (rec) => {
+      await gazeTo('direct', rec, 'gazeRepeatReturn');
+      (rec.earlierShifts ??= []).push({ shift: rec.gaze, returnForRepeat: rec.gazeRepeatReturn,
+        exposureMs: rec.gazeRepeatReturn.startedAt - rec.gaze.startedAt });
+    },
     afterSend: async (rec) => {
       await gazeTo('direct', rec, 'gazeReturn');
       rec.postureHeldMs = rec.gazeReturn.startedAt - rec.gaze.endedAt; // fully in the posture
@@ -722,7 +754,8 @@ async function run() {
     materials_hash: session.materialsHash,
     audio_manifest_sha256: session.audio.manifestSha256,
     user_agent: navigator.userAgent,
-    microphone: session.microphone
+    microphone: session.microphone,
+    repeat_available: REPEAT_BUTTON
   });
   snapshot();
 
@@ -732,9 +765,16 @@ async function run() {
   $('answer-hint').textContent = UI_TEXT.answer.hint;
   $('btn-send').textContent = UI_TEXT.answer.send;
   $('btn-rerecord').textContent = UI_TEXT.answer.rerecord;
+  $('btn-repeat').textContent = UI_TEXT.answer.repeat;
+  $('btn-repeat').hidden = !REPEAT_BUTTON;
+  session.repeatAvailable = REPEAT_BUTTON;
   await dialogueStep({
     id: 'familiarization',
-    instructions: { ...UI_TEXT.familiarization, encouragement: INSTRUCTIONS.encouragement },
+    instructions: {
+      ...UI_TEXT.familiarization,
+      body: REPEAT_BUTTON ? `${UI_TEXT.familiarization.body} ${UI_TEXT.familiarization.repeatNote}` : UI_TEXT.familiarization.body,
+      encouragement: INSTRUCTIONS.encouragement
+    },
     button: UI_TEXT.familiarization.button
   });
   for (const step of DIALOGUE_STEPS) {

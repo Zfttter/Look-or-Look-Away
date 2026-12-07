@@ -61,6 +61,7 @@ export const UI_TEXT = deepFreeze({
   familiarization: {
     heading: "Before we begin",
     body: "The listener will ask you a few questions out loud. When she has finished asking, simply answer aloud. When you have finished your answer, click \"Send\". If you are not happy with an answer, you can click \"Re-record\" and say it again.",
+    repeatNote: "If you did not hear a question clearly, click \"Hear the question again\" and she will ask it again.",
     button: "Start the conversation"
   },
   answer: {
@@ -68,7 +69,8 @@ export const UI_TEXT = deepFreeze({
     startingOver: "Starting over…",
     hint: "Take your time — there's no rush.",
     send: "Send",
-    rerecord: "Re-record"
+    rerecord: "Re-record",
+    repeat: "Hear the question again"
   },
   // Shown instead of the study when it cannot (or need not) be taken
   unavailable: {

@@ -91,7 +91,8 @@
     .listening.restarting .breath { animation: none; transform: scale(.6); opacity: .3; transition: transform .3s, opacity .3s; }
     @media (prefers-reduced-motion: reduce) { .breath { animation: none; opacity: .8; } }
     #answer-hint { font-size: 14px; color: var(--muted); }
-    .answer-buttons { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; }
+    .answer-buttons { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; flex-wrap: wrap; }
+    .answer-secondary { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
     #btn-next { align-self: flex-start; }
 
     /* ---------- text pages (consent, microphone, questionnaires, end) ---------- */
@@ -204,7 +205,10 @@
           <p id="answer-hint"></p>
           <div class="answer-buttons">
             <button id="btn-send" class="primary" type="button"></button>
-            <button id="btn-rerecord" class="secondary" type="button"></button>
+            <span class="answer-secondary">
+              <button id="btn-repeat" class="secondary" type="button" hidden></button>
+              <button id="btn-rerecord" class="secondary" type="button"></button>
+            </span>
           </div>
         </div>
         <button id="btn-next" class="primary" type="button" hidden></button>

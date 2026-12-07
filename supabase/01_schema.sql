@@ -39,6 +39,9 @@ create table public.sessions (
   assignment_method     text not null,
   is_test               boolean not null default false, -- local test participants; balanced & counted separately
   superseded            boolean not null default false, -- set when the same person/browser starts again
+  excluded              boolean not null default false, -- set by the researcher: kept, but no longer holds a slot
+  exclusion_reason      text,
+  repeat_available      boolean,                        -- was "Hear the question again" offered (added after the first 18)
 
   -- time & integrity
   consent_agreed_at     timestamptz,                   -- client clock, when both consent boxes were ticked
@@ -58,24 +61,28 @@ create table public.sessions (
   -- ===== Conversation answers (DV1 raw material). Timestamps are client clock. =====
   -- A1
   a1_transcript text, a1_audio_path text, a1_recording_ms integer, a1_rerecord_count integer, a1_attempt integer,
+  a1_repeat_count integer,
   a1_word_count integer generated always as (case when a1_transcript is null then null when btrim(a1_transcript) = '' then 0
                  else array_length(regexp_split_to_array(btrim(a1_transcript), '\s+'), 1) end) stored,
   a1_speech_start_at timestamptz, a1_speech_end_at timestamptz, a1_answer_start_at timestamptz, a1_sent_at timestamptz,
   a1_liwc jsonb, a1_disclosure_rating numeric,
   -- A2
   a2_transcript text, a2_audio_path text, a2_recording_ms integer, a2_rerecord_count integer, a2_attempt integer,
+  a2_repeat_count integer,
   a2_word_count integer generated always as (case when a2_transcript is null then null when btrim(a2_transcript) = '' then 0
                  else array_length(regexp_split_to_array(btrim(a2_transcript), '\s+'), 1) end) stored,
   a2_speech_start_at timestamptz, a2_speech_end_at timestamptz, a2_answer_start_at timestamptz, a2_sent_at timestamptz,
   a2_liwc jsonb, a2_disclosure_rating numeric,
   -- B
   b_transcript text, b_audio_path text, b_recording_ms integer, b_rerecord_count integer, b_attempt integer,
+  b_repeat_count integer,
   b_word_count integer generated always as (case when b_transcript is null then null when btrim(b_transcript) = '' then 0
                  else array_length(regexp_split_to_array(btrim(b_transcript), '\s+'), 1) end) stored,
   b_speech_start_at timestamptz, b_speech_end_at timestamptz, b_answer_start_at timestamptz, b_sent_at timestamptz,
   b_liwc jsonb, b_disclosure_rating numeric,
   -- C (main data; gaze manipulation happens here)
   c_transcript text, c_audio_path text, c_recording_ms integer, c_rerecord_count integer, c_attempt integer,
+  c_repeat_count integer,
   c_word_count integer generated always as (case when c_transcript is null then null when btrim(c_transcript) = '' then 0
                  else array_length(regexp_split_to_array(btrim(c_transcript), '\s+'), 1) end) stored,
   c_speech_start_at timestamptz, c_speech_end_at timestamptz, c_answer_start_at timestamptz, c_sent_at timestamptz,
@@ -86,6 +93,7 @@ create table public.sessions (
   c_posture_exposure_ms integer,                                        -- shift start → return start
   -- D
   d_transcript text, d_audio_path text, d_recording_ms integer, d_rerecord_count integer, d_attempt integer,
+  d_repeat_count integer,
   d_word_count integer generated always as (case when d_transcript is null then null when btrim(d_transcript) = '' then 0
                  else array_length(regexp_split_to_array(btrim(d_transcript), '\s+'), 1) end) stored,
   d_speech_start_at timestamptz, d_speech_end_at timestamptz, d_answer_start_at timestamptz, d_sent_at timestamptz,
@@ -181,18 +189,18 @@ revoke all on table public.study_config from anon, authenticated;
 
 grant select on table public.sessions to authenticated;   -- row-limited by RLS to the participant's own row
 grant update (
-  materials_hash, audio_manifest_sha256, user_agent, microphone, session_json,
-  a1_audio_path, a1_recording_ms, a1_rerecord_count, a1_attempt,
+  materials_hash, audio_manifest_sha256, user_agent, microphone, session_json, repeat_available,
+  a1_audio_path, a1_recording_ms, a1_rerecord_count, a1_repeat_count, a1_attempt,
   a1_speech_start_at, a1_speech_end_at, a1_answer_start_at, a1_sent_at,
-  a2_audio_path, a2_recording_ms, a2_rerecord_count, a2_attempt,
+  a2_audio_path, a2_recording_ms, a2_rerecord_count, a2_repeat_count, a2_attempt,
   a2_speech_start_at, a2_speech_end_at, a2_answer_start_at, a2_sent_at,
-  b_audio_path, b_recording_ms, b_rerecord_count, b_attempt,
+  b_audio_path, b_recording_ms, b_rerecord_count, b_repeat_count, b_attempt,
   b_speech_start_at, b_speech_end_at, b_answer_start_at, b_sent_at,
-  c_audio_path, c_recording_ms, c_rerecord_count, c_attempt,
+  c_audio_path, c_recording_ms, c_rerecord_count, c_repeat_count, c_attempt,
   c_speech_start_at, c_speech_end_at, c_answer_start_at, c_sent_at,
   c_gaze_start_at, c_gaze_end_at, c_gaze_return_start_at, c_gaze_return_end_at,
   c_posture_held_ms, c_posture_exposure_ms,
-  d_audio_path, d_recording_ms, d_rerecord_count, d_attempt,
+  d_audio_path, d_recording_ms, d_rerecord_count, d_repeat_count, d_attempt,
   d_speech_start_at, d_speech_end_at, d_answer_start_at, d_sent_at,
   closing_speech_start_at, closing_speech_end_at,
   fhs_item_1, fhs_item_2, fhs_item_3, fhs_item_4, fhs_item_5, fhs_item_6, fhs_item_7, fhs_item_8,
@@ -221,7 +229,7 @@ create policy "participant updates own session"
 
 -- =====================================================================================
 -- Balanced assignment
--- A slot in a group is OCCUPIED by a row that is (not superseded) and either
+-- A slot in a group is OCCUPIED by a row that is (not superseded, not excluded by the researcher) and either
 --   * completed, or
 --   * still active: last write less than study_config.release_after ago (default 20 min).
 -- A new participant goes to the group with the fewest occupied slots among groups below the target
@@ -242,7 +250,7 @@ as $$
                               and s.last_active_at > now() - (select release_after from public.study_config))::integer
   from unnest(array['direct', 'downcast', 'eyes-closed']) as g(grp)
   left join public.sessions s
-         on s.assigned_group = g.grp and s.is_test = p_is_test and not s.superseded
+         on s.assigned_group = g.grp and s.is_test = p_is_test and not s.superseded and not s.excluded
   group by g.grp
   order by g.grp;
 $$;
